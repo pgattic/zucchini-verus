@@ -1,0 +1,8 @@
+[package]
+name = "zucchini"
+version = "0.1.0"
+edition = "2024"
+description = "Rust port of Chromium's Zucchini binary patcher"
+license = "BSD-3-Clause"
+
+[dependencies]

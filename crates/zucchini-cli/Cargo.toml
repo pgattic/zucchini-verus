@@ -1,0 +1,13 @@
+[package]
+name = "zucchini-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Command-line front end for the zucchini crate"
+license = "BSD-3-Clause"
+
+[[bin]]
+name = "zucchini"
+path = "src/main.rs"
+
+[dependencies]
+zucchini = { path = "../zucchini" }

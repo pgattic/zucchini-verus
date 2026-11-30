@@ -1,0 +1,132 @@
+# Porting notes: Chromium Zucchini -> Rust
+
+Reference C++ lives in `reference/chromium-zucchini/` (BSD-3, Chromium authors).
+Read the matching C++ file before porting any module. This file records the
+decisions and the non-obvious C++ semantics that a faithful port must keep.
+
+## Ground rules
+
+- Build and test only through the flake dev shell, from the repo root:
+  `nix develop -c cargo build`, `nix develop -c cargo test`,
+  `nix develop -c cargo clippy --all-targets`. Never use `nix build`.
+- New files must be `git add`ed (the flake only sees tracked files). Do not commit.
+- No external crate dependencies in `crates/zucchini` (keeps it Verus-friendly).
+  Dev-dependencies are allowed only if clearly needed; prefer a tiny in-tree PRNG
+  for randomized tests.
+- No `unsafe`. No panics on untrusted input (patch bytes, old/new images):
+  return `Err`. Use checked or explicitly `wrapping_*` arithmetic that matches C++
+  unsigned wraparound. `debug_assert!` is fine for internal invariants that the
+  C++ only `DCHECK`s.
+- No `HashMap`/`HashSet` (iteration order). Use `BTreeMap`, sorted `Vec`.
+- Prefer `while` loops and index arithmetic over long iterator chains in apply
+  and patch-format code (Verus supports iterators only partially).
+- Port the C++ unit tests that cover a module, as Rust `#[cfg(test)]` tests.
+  Byte fixtures from `patch_read_write_unittest.cc` must be copied verbatim.
+
+## Crate layout (`crates/zucchini`)
+
+| Rust module | C++ source |
+| --- | --- |
+| `types.rs` | `image_utils.h` (offset_t, Reference, Equivalence, ExecutableType, Element, ElementMatch, TypeTag, PoolTag), `algorithm.h` (RangeIsBounded, RangeCovers), `buffer_view.h` (BufferRegion::FitsIn) |
+| `status.rs` | `zucchini.h` status codes + an `Error { status, reason: &'static str }` type |
+| `crc32.rs` | `crc32.cc` |
+| `varint.rs` | `patch_utils.h` (Encode/DecodeVarUInt/VarInt) |
+| `buffer_source.rs` | `buffer_source.cc` (only what the patch reader needs: get LE u8/u16/u32/i8, get_region, skip, is_empty, remaining) |
+| `patch/header.rs` | `patch_utils.h` (PatchHeader 24 bytes, PatchElementHeader 22 bytes), version constants from `version_info.h` |
+| `patch/reader.rs` | `patch_reader.{h,cc}` |
+| `patch/writer.rs` | `patch_writer.{h,cc}` |
+| `offset_mapper.rs` | `OffsetMapper` in `equivalence_map.{h,cc}` |
+| `target_pool.rs` | `target_pool.{h,cc}` |
+| `disasm/mod.rs`, `disasm/noop.rs` | `disassembler.h`, `disassembler_no_op.*` |
+| `apply.rs` | `zucchini_apply.cc` |
+| `gen/suffix_array.rs` | `suffix_array.h` (SA-IS + naive + SuffixLowerBound) |
+| `gen/image_index.rs`, `gen/encoded_view.rs` | `image_index.*`, `encoded_view.*` |
+| `gen/equivalence_map.rs` | `EquivalenceMap` + similarity/extension fns in `equivalence_map.cc` |
+| `gen/mod.rs` | `zucchini_gen.cc` |
+| `lib.rs` | public API: `apply_buffer`, `generate_buffer_raw`, `generate_buffer` |
+
+CLI crate `crates/zucchini-cli` (binary `zucchini`) mirrors `main_utils.cc`:
+`-gen <old> <new> <patch> [-raw]`, `-apply <old> <patch> <new>`, `-crc32 <file>`
+(prints `CRC32: xxxxxxxx`, 8 lowercase hex digits).
+
+## Semantics that must match exactly
+
+### Patch format (bit-exact with format 2.0)
+- All fixed-width integers are little-endian. Magic `"Zucc"` = 0x6363755A.
+  `kMajorVersion = 2`, `kMinorVersion = 0`, `kInvalidVersion = 0xFFFF`.
+- `ExecutableType` values are 4 ASCII chars packed little-endian
+  (`b'P' | b'x'<<8 | b'8'<<16 | b'6'<<24` for "Px86"). Known: NoOp, Px86, Px64,
+  Ex86, Ex64, EA32, EA64, "DEX ", "ZTF ". Unknown = 0xFFFFFFFF.
+  `CastToExecutableType` maps anything else to Unknown; parsing then rejects Unknown.
+- `DisassemblerVersionOfType` returns 1 for every known type (all C++
+  disassemblers are version 1). Parsing rejects an element whose header version
+  differs. Apply fails later (Fatal) for types whose disassembler isn't ported yet.
+- Element with old_length == 0 or new_length == 0 is rejected.
+- Varint decode (u32): accumulate `(b & 0x7F) << sh` with plain `<<` (high bits
+  of the 5th byte silently drop), stop at first byte < 0x80; if `sh` reaches 35
+  before that, fail. Return value is bytes consumed; 0 means failure.
+  Signed: zigzag-like `tmp & 1 ? !(tmp >> 1) : tmp >> 1` (as i32).
+- `EquivalenceSource::GetNext`: length = varuint; src = prev_src + varint
+  (signed, checked in u32: fail if result < 0 or > u32::MAX); prev_src =
+  src + length (checked); dst = prev_dst + varuint (checked); prev_dst = dst +
+  length (checked). Returns None when any of the three buffers is empty.
+- `RawDeltaSource::GetNext`: copy_offset = varuint + compensation (checked);
+  diff = next i8; diff == 0 is an error; compensation = copy_offset + 1 (checked).
+- `TargetSource::GetNext`: same delta + bias -1 scheme as raw delta offsets.
+- `ValidateEquivalencesAndExtraData`: uses `RangeIsBounded(begin, size, bound)`
+  = `begin < bound && size <= bound - begin` (note strict `<`: a zero-length
+  equivalence at offset == bound is out of bounds). Also requires dst_end
+  non-decreasing, total length (checked u32) <= new element size, and
+  extra_data length == new size - total length exactly.
+- `EnsemblePatchReader`: elements must tile the new file contiguously from 0
+  to new_size; old regions must `FitsIn(old_size)`; patch must be fully consumed.
+- `PatchElementReader`: pool_count u32, then per pool: u8 tag (0xFF is invalid),
+  duplicate tags invalid, then a Buffer. Writer serializes pools in ascending tag
+  order (C++ `std::map`).
+- Writer: `EquivalenceSink` encodes `src_offset - prev_src_end` as wrapping u32
+  reinterpreted as i32 then zigzag-encoded.
+
+### Apply (`zucchini_apply.cc`)
+- Order: CheckOldFile (size + CRC32) -> per element apply into a zeroed
+  `new_size` buffer -> CheckNewFile (size + CRC32). Status codes:
+  InvalidOldImage, Fatal (element failure), InvalidNewImage.
+- Raw delta: `new[...] = new[...].wrapping_add(diff as u8)`.
+- Equivalence/raw-delta lockstep exactly as in C++; every C++ `CHECK` becomes an
+  `Err(Fatal)` (never panic).
+- Reference correction: build `BTreeMap<PoolTag, Vec<group>>` from the old
+  disassembler's groups; skip the work entirely when there are no groups
+  (NoOp) but still require the reference-delta stream to be fully consumed.
+  Extra-target lists for pools the disassembler doesn't have are ignored (C++
+  behavior).
+
+### OffsetMapper
+- `PruneEquivalencesAndSortBySource` sorts by the tuple
+  `(src_offset, length.wrapping_neg(), dst_offset)` — C++ computes `-a.length`
+  on `uint32_t`, so length 0 sorts *first*, not last. Keep this; patch format 2.0
+  depends on this exact order.
+- Truncation uses `capped_delta` for dst as in C++; src is set to
+  `current_src_end`.
+- `NaiveExtendedForwardProject`: i64 arithmetic, clamp to `[0, new_size - 1]`.
+- `ExtendedForwardProject`: port the upper_bound + tie-break logic exactly;
+  offsets >= old_size are "fake offsets" mapped with `kOffsetBound`
+  (`u32::MAX / 2`).
+- `ForwardProjectAll`: uses `kInvalidOffset = u32::MAX - 1` as a removal
+  sentinel (a genuine projection to that value is also removed; keep it).
+
+### TargetPool
+- `KeyForNearestOffset`: lower_bound, then prefer lower key on equal distance.
+- `SortAndUniquify` = sort + dedup.
+
+### Gen (raw path only in Phase 0)
+- SA-IS must produce the unique suffix array; test it against the naive sort on
+  random inputs (small alphabets and length 0/1/2 edge cases).
+- `EquivalenceMap::SortByDestination` uses `std::sort` with no tie-break; use a
+  stable sort in Rust (gen output need not be byte-identical to C++ in tie cases).
+- Similarity scores are `f64`; keep the C++ operation order so results match.
+  `kMismatchFatal = f64::NEG_INFINITY`.
+- `EquivalenceMap::Prune`: `src_offset += delta` and `dst_offset += delta` are
+  wrapping u32 ops in C++.
+- Raw `-raw` gen and the C++ `GenerateBufferCommon` "no elements" fallback both
+  produce one NoOp element covering both whole files. Until element detection is
+  ported, `generate_buffer` == `generate_buffer_raw`.
+- EncodedView cardinality for a raw image is 257 (`0 * TypeCount + 257`).

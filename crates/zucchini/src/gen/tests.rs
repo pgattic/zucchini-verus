@@ -1,0 +1,224 @@
+//! Tests for the raw generation path.
+
+use super::*;
+use crate::patch::reader::EnsemblePatchReader;
+
+pub(crate) struct Rng(pub u64);
+impl Rng {
+    pub fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+    pub fn below(&mut self, n: u64) -> u64 {
+        if n == 0 { 0 } else { self.next() % n }
+    }
+}
+
+fn serialize(w: &EnsemblePatchWriter) -> Vec<u8> {
+    let mut out = Vec::new();
+    w.serialize_into(&mut out).unwrap();
+    out
+}
+
+/// Test-only reconstruction of `new` from `old` and a parsed raw patch.
+fn reconstruct(old: &[u8], patch: &[u8]) -> Vec<u8> {
+    let reader = EnsemblePatchReader::new(patch).expect("patch must parse");
+    assert!(reader.check_old_file(old));
+    let mut new = vec![0u8; reader.header().new_size as usize];
+    for el in reader.elements() {
+        let old_el = el.old_element();
+        let new_el = el.new_element();
+        assert_eq!(el.element_match().exe_type(), ExecutableType::NoOp);
+        let old_sub = &old[old_el.offset..old_el.offset + old_el.size];
+        let new_sub = &mut new[new_el.offset..new_el.offset + new_el.size];
+        let mut eqs = el.equivalence_source();
+        let mut extra = el.extra_data_source();
+        let mut raw = el.raw_delta_source();
+        // Copy regions in dst order, interleaved with extra data.
+        let mut dst_pos: usize = 0;
+        let mut copied: u32 = 0; // position in the concatenated copy regions
+        let mut pending = raw.get_next();
+        while let Some(e) = eqs.get_next() {
+            let gap = e.dst_offset as usize - dst_pos;
+            let gap_data = extra.get_next(gap as u32).expect("extra data");
+            new_sub[dst_pos..dst_pos + gap].copy_from_slice(gap_data);
+            for k in 0..e.length as usize {
+                let mut b = old_sub[e.src_offset as usize + k];
+                if let Some(d) = pending
+                    && d.copy_offset == copied
+                {
+                    b = b.wrapping_add(d.diff as u8);
+                    pending = raw.get_next();
+                }
+                new_sub[e.dst_offset as usize + k] = b;
+                copied += 1;
+            }
+            dst_pos = e.dst_offset as usize + e.length as usize;
+        }
+        let tail = new_sub.len() - dst_pos;
+        let tail_data = extra.get_next(tail as u32).expect("tail extra data");
+        new_sub[dst_pos..].copy_from_slice(tail_data);
+        assert!(extra.done());
+        assert!(pending.is_none());
+        assert!(raw.done());
+        assert!(el.reference_delta_source().done());
+    }
+    assert!(reader.check_new_file(&new));
+    new
+}
+
+fn roundtrip(old: &[u8], new: &[u8]) -> usize {
+    let w = generate_buffer_raw(old, new).unwrap();
+    let patch = serialize(&w);
+    assert_eq!(reconstruct(old, &patch), new);
+    patch.len()
+}
+
+#[test]
+fn identical_is_small() {
+    let data: Vec<u8> = (0..4000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let size = roundtrip(&data, &data);
+    assert!(size < 100, "patch size {size}");
+}
+
+#[test]
+fn small_cases() {
+    roundtrip(b"x", b"x");
+    roundtrip(b"x", b"y");
+    roundtrip(b"banana", b"banana");
+    roundtrip(b"banana", b"zzzz");
+    roundtrip(b"bananaxxxxxxxxpineapple", b"bananayyyyyyyypineapple");
+    roundtrip(b"foobanana11xxpineapplexx", b"banana11yypineappleyy");
+    roundtrip(b"The quick brown fox jumps over the lazy dog", b"The quick brown cat jumped over the lazy dogs!");
+}
+
+#[test]
+fn generate_buffer_matches_raw() {
+    let old = b"hello hello hello world, this is old data".to_vec();
+    let new = b"hello hello world, this is new data!".to_vec();
+    let a = serialize(&generate_buffer(&old, &new).unwrap());
+    let b = serialize(&generate_buffer_raw(&old, &new).unwrap());
+    assert_eq!(a, b);
+}
+
+#[test]
+fn raw_delta_and_extra_data_content() {
+    let old: Vec<u8> = (0..200u32).map(|i| (i * 7 % 251) as u8).collect();
+    let mut new = old.clone();
+    new[50] = new[50].wrapping_add(3);
+    new.extend_from_slice(b"TAIL-DATA");
+    let w = generate_buffer_raw(&old, &new).unwrap();
+    let patch = serialize(&w);
+    let reader = EnsemblePatchReader::new(&patch).unwrap();
+    let el = &reader.elements()[0];
+    let mut raw = el.raw_delta_source();
+    let d = raw.get_next().unwrap();
+    assert_eq!((d.copy_offset, d.diff), (50, 3));
+    assert!(raw.get_next().is_none());
+    assert_eq!(el.extra_data_source().extra_data(), b"TAIL-DATA");
+    assert_eq!(reconstruct(&old, &patch), new);
+}
+
+fn random_bytes(rng: &mut Rng, len: usize, alpha: u64) -> Vec<u8> {
+    (0..len).map(|_| rng.below(alpha) as u8).collect()
+}
+
+fn mutate(rng: &mut Rng, old: &[u8]) -> Vec<u8> {
+    let mut new = old.to_vec();
+    let edits = 1 + rng.below(12);
+    for _ in 0..edits {
+        let pos = rng.below(new.len() as u64 + 1) as usize;
+        match rng.below(3) {
+            0 => {
+                let n = 1 + rng.below(20) as usize;
+                let ins = random_bytes(rng, n, 256);
+                new.splice(pos..pos, ins);
+            }
+            1 => {
+                let end = (pos + 1 + rng.below(20) as usize).min(new.len());
+                new.drain(pos.min(end)..end);
+            }
+            _ => {
+                if !new.is_empty() {
+                    let p = pos.min(new.len() - 1);
+                    new[p] ^= 1 + rng.below(255) as u8;
+                }
+            }
+        }
+    }
+    new
+}
+
+#[test]
+fn property_roundtrip() {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for iter in 0..300 {
+        let len = rng.below(2000) as usize;
+        let alpha = [2, 4, 16, 256][rng.below(4) as usize];
+        let old = random_bytes(&mut rng, len, alpha);
+        let new = match iter % 3 {
+            0 => mutate(&mut rng, &old),
+            1 => {
+                let l2 = rng.below(2000) as usize;
+                random_bytes(&mut rng, l2, alpha)
+            }
+            _ => {
+                // Block-shuffled copy of old.
+                let mut v = Vec::new();
+                for _ in 0..4 {
+                    if old.is_empty() {
+                        break;
+                    }
+                    let a = rng.below(old.len() as u64) as usize;
+                    let b = (a + rng.below(300) as usize).min(old.len());
+                    v.extend_from_slice(&old[a..b]);
+                }
+                v
+            }
+        };
+        if new.is_empty() {
+            continue; // zero-size elements are rejected by the patch reader
+        }
+        let w = generate_buffer_raw(&old, &new).unwrap();
+        let patch = serialize(&w);
+        assert_eq!(reconstruct(&old, &patch), new, "iter {iter}");
+    }
+}
+
+#[test]
+fn mutated_data_gives_compact_patch() {
+    let mut rng = Rng(12345);
+    let old = random_bytes(&mut rng, 20000, 256);
+    let new = mutate(&mut rng, &old);
+    let size = roundtrip(&old, &new);
+    assert!(size < 1500, "patch size {size}");
+}
+
+#[test]
+#[ignore]
+fn perf_one_megabyte() {
+    let mut rng = Rng(987654321);
+    let old = random_bytes(&mut rng, 1 << 20, 256);
+    let mut new = old.clone();
+    for _ in 0..200 {
+        let pos = rng.below(new.len() as u64) as usize;
+        match rng.below(3) {
+            0 => {
+                new.insert(pos, rng.below(256) as u8);
+            }
+            1 => {
+                new.remove(pos);
+            }
+            _ => new[pos] ^= 0x55,
+        }
+    }
+    let t = std::time::Instant::now();
+    let w = generate_buffer_raw(&old, &new).unwrap();
+    let patch = serialize(&w);
+    eprintln!("1 MiB gen: {:?}, patch {} bytes", t.elapsed(), patch.len());
+    assert_eq!(reconstruct(&old, &patch), new);
+}
