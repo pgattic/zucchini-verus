@@ -12,7 +12,6 @@ pub const REFERENCE_PADDING_PROJECTION: usize = 256;
 pub const BASE_REFERENCE_PROJECTION: usize = 257;
 
 #[derive(Debug, Default, Clone)]
-#[allow(dead_code)] // TODO(disassemblers): read by reference projection.
 struct PoolInfo {
     /// Translates target key to label.
     labels: Vec<u32>,
@@ -41,11 +40,29 @@ impl<'a> EncodedView<'a> {
             // Identity on raw content.
             return self.image_index.get_raw_value(location) as usize;
         }
-        // TODO(disassemblers): reference projection:
-        //   if location != ref.location -> REFERENCE_PADDING_PROJECTION
-        //   else label(target) * type_count + type + BASE_REFERENCE_PROJECTION.
-        debug_assert!(false, "reference sets not implemented");
-        REFERENCE_PADDING_PROJECTION
+        let Some(ref_set) = self.image_index.refs(ty) else {
+            return REFERENCE_PADDING_PROJECTION;
+        };
+        let r = ref_set.at(location);
+        debug_assert!(location >= r.location);
+        if location != r.location {
+            // Trailing bytes of a reference all project to the same value.
+            return REFERENCE_PADDING_PROJECTION;
+        }
+        let pool_tag = ref_set.pool_tag();
+        let (Some(pool), Some(info)) =
+            (self.image_index.pool(pool_tag), self.pool_infos.get(pool_tag.value() as usize))
+        else {
+            return REFERENCE_PADDING_PROJECTION;
+        };
+        debug_assert_eq!(pool.size(), info.labels.len());
+        // Targets with an associated label project via that label. Missing
+        // labels (C++ UB: labels never set) are treated as label 0.
+        let label = info.labels.get(pool.key_for_offset(r.target) as usize).copied().unwrap_or(0);
+        // Projection is on (label, type), shifted to avoid raw bytes.
+        (label as usize) * self.image_index.type_count()
+            + ty.value() as usize
+            + BASE_REFERENCE_PROJECTION
     }
 
     pub fn is_token(&self, location: Offset) -> bool {
@@ -115,5 +132,72 @@ mod tests {
         view.set_labels(PoolTag(0), vec![], 5);
         // type_count is 0 for a raw index, so cardinality stays 257.
         assert_eq!(view.cardinality(), 257);
+    }
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::super::image_index::test_support::*;
+    use super::*;
+
+    const PAD: usize = REFERENCE_PADDING_PROJECTION;
+    const BASE: usize = BASE_REFERENCE_PROJECTION;
+
+    fn check(expected: &[usize], view: &EncodedView<'_>) {
+        assert_eq!(view.size() as usize, expected.len());
+        for (i, &e) in expected.iter().enumerate() {
+            assert_eq!(view.projection(i as Offset), e, "{i}");
+            assert_eq!(view.at(i), e as u32);
+        }
+    }
+
+    #[test]
+    fn unlabeled() {
+        let buf = default_buffer();
+        let mut idx = ImageIndex::new(&buf);
+        assert!(idx.initialize_with_references(default_groups()));
+        let mut view = EncodedView::new(&idx);
+        view.set_labels(PoolTag(0), vec![0, 0, 0, 0], 1);
+        view.set_labels(PoolTag(1), vec![0, 0], 1);
+        let expected = [
+            0, BASE, PAD, BASE + 1, PAD, PAD, PAD, 7, BASE, PAD, BASE, PAD, BASE + 2, PAD, PAD,
+            15, 16, BASE + 2, PAD, PAD,
+        ];
+        assert_eq!(view.cardinality(), BASE + 3);
+        check(&expected, &view);
+    }
+
+    #[test]
+    fn labeled() {
+        let buf = default_buffer();
+        let mut idx = ImageIndex::new(&buf);
+        assert!(idx.initialize_with_references(default_groups()));
+        let mut view = EncodedView::new(&idx);
+        view.set_labels(PoolTag(0), vec![0, 2, 1, 2], 3);
+        view.set_labels(PoolTag(1), vec![0, 0], 1);
+        let expected = [
+            0,
+            BASE,
+            PAD,
+            BASE + 1 + 2 * 3,
+            PAD,
+            PAD,
+            PAD,
+            7,
+            BASE + 2 * 3,
+            PAD,
+            BASE + 3,
+            PAD,
+            BASE + 2,
+            PAD,
+            PAD,
+            15,
+            16,
+            BASE + 2,
+            PAD,
+            PAD,
+        ];
+        assert_eq!(view.cardinality(), BASE + 3 * 3);
+        check(&expected, &view);
     }
 }

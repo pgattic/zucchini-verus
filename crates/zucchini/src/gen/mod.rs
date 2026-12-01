@@ -1,31 +1,42 @@
-//! Port of the raw (no-disassembler) path of `zucchini_gen.cc`.
-//!
-//! TODO(disassemblers): `generate_executable_element`, `create_equivalence_map`
-//! (iterative target-affinity refinement), `generate_references_delta`,
-//! `generate_extra_targets`, reference mixers and the ensemble-matching driver
-//! (`GenerateBufferCommon`).
+//! Port of `zucchini_gen.cc`: the raw path, the executable path (Win32 only,
+//! no reference mixers) and the default `GenerateBuffer` driver. Imposed
+//! matches (`GenerateBufferImposed`) are not ported.
 
+pub mod binary_data_histogram;
 pub mod encoded_view;
+pub mod ensemble_matcher;
 pub mod equivalence_map;
+pub mod heuristic_ensemble_matcher;
 pub mod image_index;
+pub mod reference_set;
 pub mod suffix_array;
 pub mod targets_affinity;
 
+use std::collections::BTreeMap;
+
+use crate::element_detection::{detect_element_from_disassembler, make_disassembler_of_type};
+use crate::offset_mapper::OffsetMapper;
 use crate::patch::header::RawDeltaUnit;
+use crate::target_pool::TargetPool;
 use crate::patch::writer::{
     EnsemblePatchWriter, EquivalenceSink, ExtraDataSink, PatchElementWriter, RawDeltaSink,
-    ReferenceDeltaSink,
+    ReferenceDeltaSink, TargetSink,
 };
 use crate::status::{Error, Status};
-use crate::types::{Element, ElementMatch, ExecutableType, Offset};
+use crate::types::{BufferRegion, Element, ElementMatch, ExecutableType, Offset, PoolTag};
 
 use encoded_view::EncodedView;
+use ensemble_matcher::EnsembleMatcher;
 use equivalence_map::EquivalenceMap;
+use heuristic_ensemble_matcher::HeuristicEnsembleMatcher;
+use reference_set::ReferenceSet;
+use targets_affinity::TargetsAffinity;
 use image_index::ImageIndex;
 use suffix_array::make_suffix_array;
 
 /// Minimum similarity of an equivalence for it to be kept.
 pub const MIN_EQUIVALENCE_SIMILARITY: f64 = 12.0;
+const MIN_LABEL_AFFINITY: f64 = 64.0;
 
 const fn fatal(reason: &'static str) -> Error {
     Error::new(Status::Fatal, reason)
@@ -66,7 +77,8 @@ pub fn generate_equivalences_and_extra_data(
 
 /// Emits all bytewise differences within equivalences as raw delta.
 ///
-/// Raw path only: there are no reference mixers (every location is raw).
+/// Reference bytes are skipped as C++ does. Win32 (the only ported
+/// architecture) has no reference mixers, so nothing is emitted for them.
 pub fn generate_raw_delta(
     old_image: &[u8],
     new_image: &[u8],
@@ -88,23 +100,193 @@ pub fn generate_raw_delta(
         let mut i: Offset = 0;
         while i < equivalence.length {
             if new_image_index.is_reference(equivalence.dst_offset + i) {
-                // TODO(disassemblers): look up the reference mixer for this
-                // type, mix, and emit raw deltas for changed mixed bits; then
-                // `i += width`. Unreachable for raw images.
-                return Err(fatal("Reference mixing is not supported yet."));
+                let type_tag = new_image_index.lookup_type(equivalence.dst_offset + i);
+                let width = match new_image_index.refs(type_tag) {
+                    Some(set) => set.width(),
+                    None => return Err(fatal("Missing reference set.")),
+                };
+                // No mixer: the reference has its own flow (reference delta).
+                if width == 0 {
+                    return Err(fatal("Zero-width reference."));
+                }
+                i += width;
+                if i > equivalence.length {
+                    return Err(fatal("Reference straddles an equivalence."));
+                }
+            } else {
+                let diff = new_image[(equivalence.dst_offset + i) as usize]
+                    .wrapping_sub(old_image[(equivalence.src_offset + i) as usize])
+                    as i8;
+                if diff != 0 {
+                    raw_delta_sink
+                        .put_next(RawDeltaUnit { copy_offset: base_copy_offset + i, diff });
+                }
+                i += 1;
             }
-            let diff = new_image[(equivalence.dst_offset + i) as usize]
-                .wrapping_sub(old_image[(equivalence.src_offset + i) as usize])
-                as i8;
-            if diff != 0 {
-                raw_delta_sink.put_next(RawDeltaUnit { copy_offset: base_copy_offset + i, diff });
-            }
-            i += 1;
         }
         base_copy_offset += equivalence.length;
     }
     patch_writer.set_raw_delta_sink(raw_delta_sink);
     Ok(())
+}
+
+/// Targets in `new_targets` but not in `projected_old_targets` (both sorted);
+/// `std::set_difference`.
+pub fn find_extra_targets(projected_old_targets: &[Offset], new_targets: &[Offset]) -> Vec<Offset> {
+    let mut extra = Vec::new();
+    let (mut a, mut b) = (0usize, 0usize);
+    while a < new_targets.len() && b < projected_old_targets.len() {
+        if new_targets[a] < projected_old_targets[b] {
+            extra.push(new_targets[a]);
+            a += 1;
+        } else if projected_old_targets[b] < new_targets[a] {
+            b += 1;
+        } else {
+            a += 1;
+            b += 1;
+        }
+    }
+    extra.extend_from_slice(&new_targets[a..]);
+    extra
+}
+
+/// Builds the equivalence map of two indexed images, refining target labels
+/// over `num_iterations` rounds (`CreateEquivalenceMap`).
+pub fn create_equivalence_map(
+    old_image_index: &ImageIndex<'_>,
+    new_image_index: &ImageIndex<'_>,
+    num_iterations: i32,
+) -> Result<EquivalenceMap, Error> {
+    let pool_count = old_image_index.pool_count();
+    // Outside the loop to reduce allocation.
+    let mut target_affinities: Vec<TargetsAffinity> = vec![TargetsAffinity::new(); pool_count];
+
+    let mut equivalence_map = EquivalenceMap::new();
+    let mut iteration = 0;
+    while iteration < num_iterations {
+        let mut old_view = EncodedView::new(old_image_index);
+        let mut new_view = EncodedView::new(new_image_index);
+
+        // Associate targets from "old" to "new" based on `equivalence_map`
+        // for each reference pool.
+        for (pool_tag, old_pool) in old_image_index.target_pools() {
+            let Some(new_pool) = new_image_index.pool(*pool_tag) else {
+                return Err(fatal("Pool missing from the new image."));
+            };
+            let affinity = &mut target_affinities[pool_tag.value() as usize];
+            affinity.infer_from_similarities(
+                &equivalence_map,
+                old_pool.targets(),
+                new_pool.targets(),
+            );
+
+            // Create labels for strongly associated targets.
+            let mut old_labels = Vec::new();
+            let mut new_labels = Vec::new();
+            let label_bound = affinity.assign_labels(
+                MIN_LABEL_AFFINITY,
+                &mut old_labels,
+                &mut new_labels,
+            ) as usize;
+            old_view.set_labels(*pool_tag, old_labels, label_bound);
+            new_view.set_labels(*pool_tag, new_labels, label_bound);
+        }
+        // Build the equivalence map, where references in "old" and "new" that
+        // share semantics (their targets were associated earlier) are
+        // considered equivalent.
+        let old_sa = make_suffix_array(&old_view, old_view.cardinality() as u32);
+        equivalence_map.build(
+            &old_sa,
+            &old_view,
+            &new_view,
+            &target_affinities,
+            MIN_EQUIVALENCE_SIMILARITY,
+        );
+        iteration += 1;
+    }
+    Ok(equivalence_map)
+}
+
+/// Emits, for every reference of `dst_refs` inside an equivalence, the key
+/// delta between its target and the projection of the matching `src_refs`
+/// target (`GenerateReferencesDelta`).
+pub fn generate_references_delta(
+    src_refs: &ReferenceSet,
+    dst_refs: &ReferenceSet,
+    projected_target_pool: &TargetPool,
+    offset_mapper: &OffsetMapper,
+    equivalence_map: &EquivalenceMap,
+    reference_delta_sink: &mut ReferenceDeltaSink,
+) -> Result<(), Error> {
+    let ref_width = src_refs.width();
+    let src = src_refs.references();
+    let dst = dst_refs.references();
+    let mut dst_i = 0usize;
+
+    // For each equivalence, for each covered dst ref and the matching src ref,
+    // emit the delta between the respective target keys. By construction each
+    // reference lies completely inside or outside an equivalence; straddles
+    // are reported as errors.
+    for candidate in equivalence_map.iter() {
+        let equiv = candidate.eq;
+        while dst_i < dst.len() && dst[dst_i].location < equiv.dst_offset {
+            dst_i += 1;
+        }
+        if dst_i == dst.len() {
+            break;
+        }
+        if dst[dst_i].location >= equiv.dst_end() {
+            continue;
+        }
+        if dst[dst_i].location as u64 + ref_width as u64 > equiv.dst_end() as u64 {
+            return Err(fatal("Reference straddles the end of an equivalence."));
+        }
+
+        let src_loc = equiv.src_offset.wrapping_add(dst[dst_i].location - equiv.dst_offset);
+        let mut src_i = src.partition_point(|r| r.location < src_loc);
+        while dst_i < dst.len()
+            && dst[dst_i].location as u64 + ref_width as u64 <= equiv.dst_end() as u64
+        {
+            let Some(src_ref) = src.get(src_i) else {
+                return Err(fatal("Missing source reference."));
+            };
+            let dst_ref = dst[dst_i];
+            if src_ref.location.wrapping_sub(equiv.src_offset)
+                != dst_ref.location - equiv.dst_offset
+            {
+                return Err(fatal("Reference locations do not match."));
+            }
+            let new_estimated_offset = offset_mapper.extended_forward_project(src_ref.target);
+            let new_estimated_key = projected_target_pool.key_for_nearest_offset(new_estimated_offset);
+            let new_key = match projected_target_pool.targets().binary_search(&dst_ref.target) {
+                Ok(k) => k as u32,
+                Err(_) => return Err(fatal("Target missing from the projected pool.")),
+            };
+            reference_delta_sink.put_next(new_key.wrapping_sub(new_estimated_key) as i32);
+            dst_i += 1;
+            src_i += 1;
+        }
+        if dst_i == dst.len() {
+            break; // Done.
+        }
+        if dst[dst_i].location < equiv.dst_end() {
+            return Err(fatal("Reference straddles the end of an equivalence."));
+        }
+    }
+    Ok(())
+}
+
+/// Writes `extra_targets` of `pool_tag` (`GenerateExtraTargets`).
+pub fn generate_extra_targets(
+    extra_targets: &[Offset],
+    pool_tag: PoolTag,
+    patch_writer: &mut PatchElementWriter,
+) {
+    let mut target_sink = TargetSink::new();
+    for &target in extra_targets {
+        target_sink.put_next(target);
+    }
+    patch_writer.set_target_sink(pool_tag, target_sink);
 }
 
 /// Generates the content of one raw element: equivalences, extra data and raw
@@ -157,14 +339,187 @@ pub fn generate_buffer_raw(old: &[u8], new: &[u8]) -> Result<EnsemblePatchWriter
     Ok(patch_writer)
 }
 
-/// Generates a patch from `old` to `new`.
-///
-/// Element detection / ensemble matching (disassemblers, `GenerateBufferCommon`)
-/// is not ported yet, and when it finds no elements C++ falls back to the raw
-/// patch anyway, so this currently equals [`generate_buffer_raw`].
+/// Generates the patch element for an executable of type `exe_type`
+/// (`GenerateExecutableElement`). `Err` means "fall back to raw patching".
+pub fn generate_executable_element(
+    exe_type: ExecutableType,
+    old_image: &[u8],
+    new_image: &[u8],
+    patch_writer: &mut PatchElementWriter,
+) -> Result<(), Error> {
+    let (Some(mut old_disasm), Some(mut new_disasm)) = (
+        make_disassembler_of_type(old_image, exe_type),
+        make_disassembler_of_type(new_image, exe_type),
+    ) else {
+        return Err(fatal("Failed to create Disassembler."));
+    };
+    debug_assert_eq!(old_disasm.exe_type(), new_disasm.exe_type());
+
+    let mut old_image_index = ImageIndex::new(old_image);
+    let mut new_image_index = ImageIndex::new(new_image);
+    if !old_image_index.initialize(&mut old_disasm) || !new_image_index.initialize(&mut new_disasm)
+    {
+        return Err(fatal("Failed to create ImageIndex: overlapping references found?"));
+    }
+    if old_image_index.pool_count() != new_image_index.pool_count() {
+        return Err(fatal("Pool counts differ."));
+    }
+
+    let equivalences = create_equivalence_map(
+        &old_image_index,
+        &new_image_index,
+        new_disasm.num_equivalence_iterations(),
+    )?;
+    let (Ok(old_size), Ok(new_size)) =
+        (Offset::try_from(old_image.len()), Offset::try_from(new_image.len()))
+    else {
+        return Err(fatal("Image too large."));
+    };
+    let eqs: Vec<_> = equivalences.iter().map(|c| c.eq).collect();
+    let offset_mapper = OffsetMapper::from_equivalences(&eqs, old_size, new_size);
+
+    let mut reference_delta_sink = ReferenceDeltaSink::new();
+    for (pool_tag, old_pool) in old_image_index.target_pools() {
+        let Some(new_pool) = new_image_index.pool(*pool_tag) else {
+            return Err(fatal("Pool missing from the new image."));
+        };
+        let mut projected_old_targets = old_pool.clone();
+        projected_old_targets.filter_and_project(&offset_mapper);
+        let extra_target = find_extra_targets(projected_old_targets.targets(), new_pool.targets());
+        projected_old_targets.insert_targets(&extra_target);
+
+        generate_extra_targets(&extra_target, *pool_tag, patch_writer);
+        for type_tag in old_pool.types() {
+            let (Some(old_refs), Some(new_refs)) =
+                (old_image_index.refs(*type_tag), new_image_index.refs(*type_tag))
+            else {
+                return Err(fatal("Missing reference set."));
+            };
+            generate_references_delta(
+                old_refs,
+                new_refs,
+                &projected_old_targets,
+                &offset_mapper,
+                &equivalences,
+                &mut reference_delta_sink,
+            )?;
+        }
+    }
+    // Win32 reference groups have no mixers.
+    patch_writer.set_reference_delta_sink(reference_delta_sink);
+    generate_equivalences_and_extra_data(new_image, &equivalences, patch_writer)?;
+    generate_raw_delta(old_image, new_image, &equivalences, &new_image_index, patch_writer)
+}
+
+fn check_sizes(old: &[u8], new: &[u8]) -> Result<(), Error> {
+    if old.len() >= u32::MAX as usize {
+        return Err(Error::new(Status::InvalidOldImage, "Old image is too large."));
+    }
+    if new.len() >= u32::MAX as usize {
+        return Err(Error::new(Status::InvalidNewImage, "New image is too large."));
+    }
+    Ok(())
+}
+
+/// `GenerateBufferCommon`: patches element matches found by `matcher` as
+/// executables, and everything else (gaps, and elements whose generation
+/// failed) as raw data against the entire old image.
+pub fn generate_buffer_common<M: EnsembleMatcher>(
+    old_image: &[u8],
+    new_image: &[u8],
+    mut matcher: M,
+) -> Result<EnsemblePatchWriter, Error> {
+    check_sizes(old_image, new_image)?;
+    if !matcher.run_match(old_image, new_image) {
+        return generate_buffer_raw(old_image, new_image);
+    }
+    let matches = matcher.matches();
+    if matches.is_empty() {
+        return generate_buffer_raw(old_image, new_image);
+    }
+
+    let mut patch_writer = EnsemblePatchWriter::new(old_image, new_image);
+
+    // Results keyed by "new" offset so elements and gaps can be computed
+    // separately and serialized in order.
+    let mut patch_element_map: BTreeMap<Offset, PatchElementWriter> = BTreeMap::new();
+    let mut covered_new_regions: Vec<BufferRegion> = Vec::new();
+    let mut covered_new_bytes: usize = 0;
+
+    // Process elements first, since non-fatal failures may turn some into gaps.
+    for m in matches {
+        let new_region = m.new_element.region();
+        let old_region = m.old_element.region();
+        let (Some(old_sub), Some(new_sub)) = (
+            old_image.get(old_region.lo()..old_region.hi()),
+            new_image.get(new_region.lo()..new_region.hi()),
+        ) else {
+            return Err(fatal("Match outside of the images."));
+        };
+        let Ok(key) = Offset::try_from(new_region.lo()) else {
+            return Err(fatal("Offset too large."));
+        };
+        if patch_element_map.contains_key(&key) {
+            return Err(fatal("Duplicate match."));
+        }
+        let mut patch_element = PatchElementWriter::new(*m);
+        if generate_executable_element(m.exe_type(), old_sub, new_sub, &mut patch_element).is_ok() {
+            patch_element_map.insert(key, patch_element);
+            covered_new_regions.push(new_region);
+            covered_new_bytes += new_region.size;
+        }
+        // Otherwise fall back to raw patching.
+    }
+
+    if covered_new_bytes < new_image.len() {
+        // "Gaps" are patched against the entire old image, sharing one suffix
+        // array.
+        let entire_old_element = Element::new(0, old_image.len(), ExecutableType::NoOp);
+        let old_image_index = ImageIndex::new(old_image);
+        let old_view_raw = EncodedView::new(&old_image_index);
+        let old_sa_raw = make_suffix_array(&old_view_raw, 256);
+
+        let mut gap_lo: usize = 0;
+        // Sentinel pointing at the end of the "new" file.
+        covered_new_regions.push(BufferRegion { offset: new_image.len(), size: 0 });
+
+        for covered in &covered_new_regions {
+            let gap_hi = covered.lo();
+            if gap_hi < gap_lo {
+                return Err(fatal("Overlapping matches."));
+            }
+            let gap_size = gap_hi - gap_lo;
+            if gap_size > 0 {
+                let gap_match = ElementMatch {
+                    old_element: entire_old_element,
+                    new_element: Element::new(gap_lo, gap_size, ExecutableType::NoOp),
+                };
+                let mut patch_element = PatchElementWriter::new(gap_match);
+                generate_raw_element(
+                    &old_sa_raw,
+                    old_image,
+                    &new_image[gap_lo..gap_hi],
+                    &mut patch_element,
+                )?;
+                if patch_element_map.insert(gap_lo as Offset, patch_element).is_some() {
+                    return Err(fatal("Gap collides with an element."));
+                }
+            }
+            gap_lo = covered.hi();
+        }
+    }
+
+    // Write all PatchElementWriter sorted by "new" offset.
+    for (_, patch_element) in patch_element_map {
+        patch_writer.add_element(patch_element);
+    }
+    Ok(patch_writer)
+}
+
+/// Generates the default (non-raw) patch from `old` to `new`: ensemble
+/// matching of detected executables plus raw patching of the rest.
 pub fn generate_buffer(old: &[u8], new: &[u8]) -> Result<EnsemblePatchWriter, Error> {
-    // TODO(disassemblers): run the ensemble matcher and per-element generation.
-    generate_buffer_raw(old, new)
+    generate_buffer_common(old, new, HeuristicEnsembleMatcher::new(0, detect_element_from_disassembler))
 }
 
 #[cfg(test)]

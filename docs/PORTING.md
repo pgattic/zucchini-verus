@@ -39,12 +39,23 @@ decisions and the non-obvious C++ semantics that a faithful port must keep.
 | `offset_mapper.rs` | `OffsetMapper` in `equivalence_map.{h,cc}` |
 | `target_pool.rs` | `target_pool.{h,cc}` |
 | `disasm/mod.rs`, `disasm/noop.rs` | `disassembler.h`, `disassembler_no_op.*` |
+| `disasm/address_translator.rs` | `address_translator.{h,cc}` |
+| `disasm/type_win_pe.rs` | `type_win_pe.h` |
+| `disasm/reloc_win32.rs` | `reloc_win32.{h,cc}` |
+| `disasm/abs32_utils.rs` | `abs32_utils.{h,cc}` |
+| `disasm/rel32_finder.rs` | `rel32_finder.{h,cc}` (x86/x64 only) |
+| `disasm/rel32_utils.rs` | `rel32_utils.{h,cc}` (x86 parts) |
+| `disasm/win32.rs` | `disassembler_win32.{h,cc}` (x86 + x64) |
 | `apply.rs` | `zucchini_apply.cc` |
 | `gen/suffix_array.rs` | `suffix_array.h` (SA-IS + naive + SuffixLowerBound) |
-| `gen/image_index.rs`, `gen/encoded_view.rs` | `image_index.*`, `encoded_view.*` |
+| `gen/image_index.rs`, `gen/reference_set.rs`, `gen/encoded_view.rs` | `image_index.*`, `reference_set.*`, `encoded_view.*` |
+| `gen/binary_data_histogram.rs` | `binary_data_histogram.*` |
+| `gen/targets_affinity.rs` | `targets_affinity.*` |
+| `gen/ensemble_matcher.rs`, `gen/heuristic_ensemble_matcher.rs` | `ensemble_matcher.*`, `heuristic_ensemble_matcher.*` (detector passed as `Fn(&[u8]) -> Option<Element>`; `ElementFinder` lives in `element_detection.rs`) |
 | `gen/equivalence_map.rs` | `EquivalenceMap` + similarity/extension fns in `equivalence_map.cc` |
-| `gen/mod.rs` | `zucchini_gen.cc` |
-| `lib.rs` | public API: `apply_buffer`, `generate_buffer_raw`, `generate_buffer` |
+| `element_detection.rs` | `element_detection.{h,cc}` (WIN only; `ElementFinder`, `detect_element_from_disassembler`, `make_disassembler_*`) |
+| `gen/mod.rs` | `zucchini_gen.cc` (raw + executable paths, `generate_buffer_common`; no imposed matches) |
+| `lib.rs` | public API: `apply`, `generate_raw_patch` (certified), `generate_patch` (default gen + apply safety net, falls back to raw), `generate_patch_unchecked` |
 
 CLI crate `crates/zucchini-cli` (binary `zucchini`) mirrors `main_utils.cc`:
 `-gen <old> <new> <patch> [-raw]`, `-apply <old> <patch> <new>`, `-crc32 <file>`
@@ -128,6 +139,6 @@ CLI crate `crates/zucchini-cli` (binary `zucchini`) mirrors `main_utils.cc`:
 - `EquivalenceMap::Prune`: `src_offset += delta` and `dst_offset += delta` are
   wrapping u32 ops in C++.
 - Raw `-raw` gen and the C++ `GenerateBufferCommon` "no elements" fallback both
-  produce one NoOp element covering both whole files. Until element detection is
-  ported, `generate_buffer` == `generate_buffer_raw`.
+  produce one NoOp element covering both whole files. `generate_buffer` is now the full
+  default pipeline (element detection + ensemble matcher); `generate_buffer_raw` is the raw one.
 - EncodedView cardinality for a raw image is 257 (`0 * TypeCount + 257`).

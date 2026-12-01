@@ -124,8 +124,13 @@ fn run() -> ExitCode {
                 Ok(v) => v,
                 Err(c) => return c,
             };
-            // Disassemblers are not ported yet, so non-raw gen equals raw gen.
-            let patch = match zucchini::generate_raw_patch(&old, &new) {
+            // Without -raw, PE executables are patched with disassembly.
+            let result = if has("raw") {
+                zucchini::generate_raw_patch(&old, &new)
+            } else {
+                zucchini::generate_patch(&old, &new)
+            };
+            let patch = match result {
                 Ok(p) => p,
                 Err(e) => return fail_err(e),
             };

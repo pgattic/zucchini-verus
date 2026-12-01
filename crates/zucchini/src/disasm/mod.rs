@@ -1,11 +1,20 @@
 //! Port of `disassembler.h`, without trait objects: an enum over the
 //! supported disassemblers.
 
+pub mod abs32_utils;
+pub mod address_translator;
 pub mod noop;
+pub mod rel32_finder;
+pub mod rel32_utils;
+pub mod reloc_win32;
+pub mod type_win_pe;
+pub mod win32;
 
+use crate::status::Error;
 use crate::types::{ExecutableType, Offset, PoolTag, Reference, TypeTag};
 
 pub use noop::NoOpDisassembler;
+pub use win32::{detect_win32, quick_detect_win32, DisassemblerWin32, ReferenceWriter};
 
 /// Traits of a reference type (`ReferenceTypeTraits`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,14 +28,22 @@ pub struct ReferenceTypeTraits {
 #[derive(Debug, Clone)]
 pub enum Disassembler {
     NoOp(NoOpDisassembler),
+    Win32X86(DisassemblerWin32),
+    Win32X64(DisassemblerWin32),
 }
 
 impl Disassembler {
-    /// Parses `image` as `exe_type`. Returns `None` on failure or if the
-    /// type's disassembler is not ported yet.
+    /// Parses `image` as `exe_type` (`MakeDisassemblerOfType`). Returns `None`
+    /// on failure or if the type's disassembler is not ported yet.
     pub fn make(image: &[u8], exe_type: ExecutableType) -> Option<Disassembler> {
         match exe_type {
             ExecutableType::NoOp => NoOpDisassembler::parse(image).map(Disassembler::NoOp),
+            ExecutableType::Win32X86 => {
+                DisassemblerWin32::parse(image, exe_type).map(Disassembler::Win32X86)
+            }
+            ExecutableType::Win32X64 => {
+                DisassemblerWin32::parse(image, exe_type).map(Disassembler::Win32X64)
+            }
             _ => None,
         }
     }
@@ -34,18 +51,21 @@ impl Disassembler {
     pub fn size(&self) -> usize {
         match self {
             Disassembler::NoOp(d) => d.size(),
+            Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => d.size(),
         }
     }
 
     pub fn exe_type(&self) -> ExecutableType {
         match self {
             Disassembler::NoOp(d) => d.exe_type(),
+            Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => d.exe_type(),
         }
     }
 
     pub fn num_equivalence_iterations(&self) -> i32 {
         match self {
             Disassembler::NoOp(d) => d.num_equivalence_iterations(),
+            Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => d.num_equivalence_iterations(),
         }
     }
 
@@ -54,22 +74,49 @@ impl Disassembler {
     pub fn reference_groups(&self) -> Vec<ReferenceTypeTraits> {
         match self {
             Disassembler::NoOp(d) => d.reference_groups(),
+            Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => d.reference_groups(),
         }
     }
 
-    /// References of `type_tag` whose bytes lie entirely in `[lo, hi)`.
+    /// References of `type_tag` in `[lo, hi)` exactly as the C++ reader yields
+    /// them. `Err` where C++ would abort on a `CHECK` (e.g. `lo`/`hi` straddling
+    /// an abs32 reference body).
+    pub fn try_read_references(
+        &mut self,
+        type_tag: TypeTag,
+        lo: Offset,
+        hi: Offset,
+    ) -> Result<Vec<Reference>, Error> {
+        match self {
+            Disassembler::NoOp(d) => Ok(d.read_references(type_tag, lo, hi)),
+            Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => {
+                d.try_read_references(type_tag, lo, hi)
+            }
+        }
+    }
+
+    /// Like [`try_read_references`](Self::try_read_references), yielding no
+    /// references where C++ would abort.
     pub fn read_references(&mut self, type_tag: TypeTag, lo: Offset, hi: Offset) -> Vec<Reference> {
+        self.try_read_references(type_tag, lo, hi).unwrap_or_default()
+    }
+
+    /// A writer for `type_tag` references (`ReferenceGroup::GetWriter`). Writers
+    /// are stateful, so apply creates one per group like C++ does. The
+    /// disassembler must have been parsed from the image the writer is applied
+    /// to (reloc blocks are parsed lazily from the parse-time image).
+    pub fn make_writer(&mut self, type_tag: TypeTag) -> ReferenceWriter {
         match self {
-            Disassembler::NoOp(d) => d.read_references(type_tag, lo, hi),
+            Disassembler::NoOp(_) => ReferenceWriter::Empty,
+            Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => d.make_writer(type_tag),
         }
     }
 
-    /// Writes `r` into `image` (the image this disassembler was parsed from).
-    /// Implementations must tolerate out-of-range locations without panicking.
+    /// Writes `r` into `image` using a fresh writer (no state shared between
+    /// calls) and ignoring out-of-bounds writes.
     pub fn write_reference(&mut self, type_tag: TypeTag, image: &mut [u8], r: Reference) {
-        match self {
-            Disassembler::NoOp(d) => d.write_reference(type_tag, image, r),
-        }
+        let mut w = self.make_writer(type_tag);
+        let _ = w.put_next(image, r);
     }
 }
 
@@ -81,7 +128,9 @@ mod tests {
     fn make() {
         assert!(Disassembler::make(&[0; 4], ExecutableType::NoOp).is_some());
         assert!(Disassembler::make(&[0; 4], ExecutableType::Win32X86).is_none());
+        assert!(Disassembler::make(&[0; 4], ExecutableType::Win32X64).is_none());
         assert!(Disassembler::make(&[0; 4], ExecutableType::Unknown).is_none());
+        assert!(Disassembler::make(&[0; 4], ExecutableType::ElfX86).is_none());
         let d = Disassembler::make(&[0; 4], ExecutableType::NoOp).unwrap();
         assert_eq!(d.size(), 4);
     }

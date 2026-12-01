@@ -21,7 +21,7 @@ const BACKWARDS_EXTEND_LIMIT: Offset = 1 << 16; // 64 KiB
 pub fn get_token_similarity(
     old_image_index: &ImageIndex<'_>,
     new_image_index: &ImageIndex<'_>,
-    _targets_affinities: &[TargetsAffinity],
+    targets_affinities: &[TargetsAffinity],
     src: Offset,
     dst: Offset,
 ) -> f64 {
@@ -43,10 +43,41 @@ pub fn get_token_similarity(
         };
     }
 
-    // TODO(disassemblers): reference comparison via targets affinities:
-    //   affinity == 0.0 -> 0.5 * width; affinity > 0.0 -> width; else -2.0.
-    // Unreachable for raw images (no references exist).
-    MISMATCH_FATAL
+    // Reference comparison via target affinities. Anything inconsistent (which
+    // C++ would index out of bounds on) is reported as a fatal mismatch.
+    let (Some(old_ref_set), Some(new_ref_set)) =
+        (old_image_index.refs(old_type), new_image_index.refs(new_type))
+    else {
+        return MISMATCH_FATAL;
+    };
+    let old_reference = old_ref_set.at(src);
+    let new_reference = new_ref_set.at(dst);
+    let pool_tag = old_ref_set.pool_tag();
+    let (Some(old_pool), Some(new_pool), Some(affinities)) = (
+        old_image_index.pool(pool_tag),
+        new_image_index.pool(new_ref_set.pool_tag()),
+        targets_affinities.get(pool_tag.value() as usize),
+    ) else {
+        return MISMATCH_FATAL;
+    };
+    let (Ok(old_key), Ok(new_key)) = (
+        old_pool.targets().binary_search(&old_reference.target),
+        new_pool.targets().binary_search(&new_reference.target),
+    ) else {
+        return MISMATCH_FATAL;
+    };
+    if !affinities.keys_in_range(old_key as u32, new_key as u32) {
+        return MISMATCH_FATAL;
+    }
+    let affinity = affinities.affinity_between(old_key as u32, new_key as u32);
+
+    // Both targets are not associated, which implies a weak match.
+    if affinity == 0.0 {
+        return 0.5 * old_ref_set.width() as f64;
+    }
+
+    // At least one target is associated, so values are compared.
+    if affinity > 0.0 { old_ref_set.width() as f64 } else { -2.0 }
 }
 
 /// Sum of token similarities over `equivalence`.

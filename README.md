@@ -10,8 +10,13 @@ Phase 0:
 - Patch format 2.0 reader and writer (bit-exact with the C++ implementation).
 - `apply` (old file + patch -> new file) with CRC32 checks.
 - Raw patch generation (suffix-array based equivalence matching, no disassembly).
-- Disassemblers (x86/x64 PE, ELF, DEX, ZTF) are not ported yet, so non-raw `-gen`
-  currently behaves exactly like `-gen -raw`.
+- Disassemblers: x86/x64 Windows PE is ported (Phase 3); ELF, DEX and ZTF are not, so
+  files containing only those are patched as raw data.
+- Non-raw `-gen` (`zucchini::generate_patch`) runs the C++ default pipeline (element
+  detection, ensemble matching, reference-aware patches for PE images; byte-identical to
+  C++ on the PE testdata). Its result is checked with the (unverified) Rust apply and
+  falls back to the certified raw patch if the round trip fails. `-gen -raw` always
+  produces the certified raw patch.
 - Like the C++ tool, a patch involving an empty old or new file is generated but
   cannot be parsed back (elements with zero length are rejected).
 
@@ -64,9 +69,9 @@ Over ~150 random old/new pairs (mutated copies, unrelated data, up to 256 KiB) p
 `setup*.exe` / `chrome64_*.exe` testdata, the tests check: Rust raw gen -> C++ apply, C++ raw
 gen -> Rust apply, Rust raw patch bytes == C++ raw patch bytes, and Rust vs C++ apply on
 thousands of randomly corrupted patches (same success/failure, same status code, same output;
-C++ runs in a separate worker process). `cpp_default_gen_rust_apply_exe` (C++ default,
-non-raw gen -> Rust apply) is `#[ignore]`d until the PE disassembler is ported
-(`cargo test -p zucchini-oracle -- --ignored`).
+C++ runs in a separate worker process). Phase 3 adds default (non-raw) gen tests on the PE
+testdata, mutated PE variants and composite inputs: Rust default gen vs C++ default gen
+(byte-identical), C++ and Rust apply of the Rust patch, and C++ default gen -> Rust apply.
 
 ## License
 

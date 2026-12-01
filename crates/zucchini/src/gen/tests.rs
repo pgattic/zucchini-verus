@@ -222,3 +222,148 @@ fn perf_one_megabyte() {
     eprintln!("1 MiB gen: {:?}, patch {} bytes", t.elapsed(), patch.len());
     assert_eq!(reconstruct(&old, &patch), new);
 }
+
+// ---------- ported from zucchini_gen_unittest.cc ----------
+
+mod gen_unittest {
+    use super::*;
+    use crate::buffer_source::BufferSource;
+    use crate::disasm::ReferenceTypeTraits;
+    use crate::patch::reader::ReferenceDeltaSource;
+    use crate::target_pool::TargetPool;
+    use crate::types::{Equivalence, EquivalenceCandidate, PoolTag, Reference, TypeTag};
+    use reference_set::ReferenceSet;
+
+    fn refs(v: &[(u32, u32)]) -> Vec<Reference> {
+        v.iter().map(|&(location, target)| Reference { location, target }).collect()
+    }
+
+    #[test]
+    fn find_extra_targets_cases() {
+        let f = |a: &[u32], b: &[u32]| find_extra_targets(a, b);
+        assert_eq!(f(&[], &[]), Vec::<u32>::new());
+        assert_eq!(f(&[3], &[]), Vec::<u32>::new());
+        assert_eq!(f(&[3], &[3]), Vec::<u32>::new());
+        assert_eq!(f(&[3], &[4]), vec![4]);
+        assert_eq!(f(&[3], &[3, 4]), vec![4]);
+        assert_eq!(f(&[2, 3], &[3, 4]), vec![4]);
+        assert_eq!(f(&[2, 4], &[3, 5]), vec![3, 5]);
+    }
+
+    fn references_delta(
+        old_refs: &[(u32, u32)],
+        new_refs: &[(u32, u32)],
+        exp_old_targets: &[u32],
+        exp_projected: &[u32],
+        eqs: &[(u32, u32, u32)],
+    ) -> Vec<i32> {
+        let traits = ReferenceTypeTraits { width: 1, type_tag: TypeTag(0), pool_tag: PoolTag(0) };
+        let make = |r: &[(u32, u32)]| {
+            let r = refs(r);
+            let mut targets = TargetPool::new();
+            targets.insert_targets_from_references(&r);
+            let mut set = ReferenceSet::new(traits);
+            set.init_references(&r);
+            (targets, set)
+        };
+        let (old_targets, old_set) = make(old_refs);
+        assert_eq!(old_targets.targets(), exp_old_targets);
+        let (new_targets, new_set) = make(new_refs);
+        let map = EquivalenceMap::from_candidates(
+            eqs.iter()
+                .map(|&(s, d, l)| EquivalenceCandidate {
+                    eq: Equivalence { src_offset: s, dst_offset: d, length: l },
+                    similarity: 0.0,
+                })
+                .collect(),
+        );
+        let list: Vec<Equivalence> = map.iter().map(|c| c.eq).collect();
+        let mapper = OffsetMapper::from_equivalences(&list, 1_000_000, 1_001_000);
+        let mut projected = old_targets.clone();
+        projected.filter_and_project(&mapper);
+        let extra = find_extra_targets(projected.targets(), new_targets.targets());
+        projected.insert_targets(&extra);
+        assert_eq!(projected.targets(), exp_projected);
+
+        let mut sink = ReferenceDeltaSink::new();
+        generate_references_delta(&old_set, &new_set, &projected, &mapper, &map, &mut sink).unwrap();
+        let mut buf = Vec::new();
+        sink.serialize_into(&mut buf).unwrap();
+        let mut src = BufferSource::new(&buf);
+        let mut source = ReferenceDeltaSource::parse(&mut src).unwrap();
+        let mut out = Vec::new();
+        while let Some(d) = source.get_next() {
+            out.push(d);
+        }
+        assert!(source.done());
+        out
+    }
+
+    #[test]
+    fn references_delta_cases() {
+        let d = references_delta;
+        assert_eq!(d(&[], &[], &[], &[], &[]), Vec::<i32>::new());
+        assert_eq!(d(&[(10, 0)], &[(20, 0)], &[0], &[0], &[]), Vec::<i32>::new());
+        assert_eq!(d(&[(10, 3)], &[(20, 3)], &[3], &[3], &[(3, 3, 1), (10, 20, 4)]), vec![0]);
+        assert_eq!(d(&[(10, 3)], &[(20, 3)], &[3], &[3, 4], &[(3, 4, 1), (10, 20, 4)]), vec![-1]);
+        assert_eq!(d(&[(10, 3)], &[(20, 3)], &[3], &[2, 3], &[(3, 2, 1), (10, 20, 4)]), vec![1]);
+        assert_eq!(
+            d(
+                &[(10, 3), (11, 4)],
+                &[(20, 3), (21, 4)],
+                &[3, 4],
+                &[2, 3, 4, 5],
+                &[(3, 2, 1), (4, 5, 1), (10, 20, 4)]
+            ),
+            vec![1, -1]
+        );
+        assert_eq!(
+            d(
+                &[(10, 3), (11, 4), (12, 5), (13, 6)],
+                &[(20, 3), (21, 4), (22, 5), (23, 6)],
+                &[3, 4, 5, 6],
+                &[3, 4, 5, 6],
+                &[(3, 3, 4), (11, 21, 2)]
+            ),
+            vec![0, 0]
+        );
+        assert_eq!(
+            d(&[(10, 0), (12, 1)], &[(10, 0), (12, 1)], &[0, 1], &[0, 1], &[(0, 0, 2), (12, 10, 2), (10, 12, 2)]),
+            vec![-1, 1]
+        );
+        assert_eq!(
+            d(&[(0, 0), (2, 2)], &[(0, 0), (2, 2)], &[0, 2], &[0, 2], &[(2, 0, 2), (0, 2, 2)]),
+            vec![0, 0]
+        );
+        assert_eq!(
+            d(
+                &[(10, 0), (12, 1), (14, 2)],
+                &[(10, 0), (12, 1), (14, 2)],
+                &[0, 1, 2],
+                &[0, 1, 2],
+                &[(0, 0, 3), (14, 10, 2), (10, 14, 2)]
+            ),
+            vec![-2, 2]
+        );
+        assert_eq!(
+            d(
+                &[(11, 0), (14, 1), (17, 2)],
+                &[(11, 0), (14, 1), (17, 2)],
+                &[0, 1, 2],
+                &[0, 1, 2],
+                &[(0, 0, 3), (16, 10, 3), (10, 16, 3)]
+            ),
+            vec![-2, 2]
+        );
+        assert_eq!(
+            d(
+                &[(10, 0), (14, 2), (16, 1)],
+                &[(10, 0), (14, 2)],
+                &[0, 1, 2],
+                &[0, 1, 2],
+                &[(0, 0, 3), (14, 10, 2), (12, 12, 2), (10, 14, 2)]
+            ),
+            vec![-2, 2]
+        );
+    }
+}

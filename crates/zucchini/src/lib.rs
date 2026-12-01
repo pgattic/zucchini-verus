@@ -9,6 +9,7 @@ pub mod apply;
 pub mod buffer_source;
 pub mod crc32;
 pub mod disasm;
+pub mod element_detection;
 pub mod r#gen;
 pub mod offset_mapper;
 pub mod patch;
@@ -67,4 +68,31 @@ pub fn generate_raw_patch_uncertified(old: &[u8], new: &[u8]) -> Result<Vec<u8>,
 pub fn apply_unverified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
     let reader = patch::reader::EnsemblePatchReader::new(patch)?;
     apply::apply_buffer_unverified(old, &reader)
+}
+
+/// Generates a serialized default (non-raw) patch from `old` to `new`: PE
+/// (Win32 x86/x64) images found in either file are patched with reference
+/// awareness, everything else as raw data, like stock Zucchini.
+///
+/// Safety net: the patch is run through [`apply`]; if that does not
+/// reproduce `new` exactly, the certified raw patch ([`generate_raw_patch`])
+/// is returned instead.
+pub fn generate_patch(old: &[u8], new: &[u8]) -> Result<Vec<u8>, Error> {
+    if let Ok(patch) = generate_patch_unchecked(old, new)
+        && let Ok(result) = apply(old, &patch)
+        && result == new
+    {
+        return Ok(patch);
+    }
+    generate_raw_patch(old, new)
+}
+
+/// [`generate_patch`] without the apply-and-compare safety net. Used by
+/// differential tests that compare generator output with C++.
+#[doc(hidden)]
+pub fn generate_patch_unchecked(old: &[u8], new: &[u8]) -> Result<Vec<u8>, Error> {
+    let writer = generate_buffer(old, new)?;
+    let mut out = Vec::with_capacity(writer.serialized_size());
+    writer.serialize_into(&mut out)?;
+    Ok(out)
 }

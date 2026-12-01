@@ -385,11 +385,8 @@ fn hostile_patches_agree() {
 
 // ---------- e: default (non-raw) C++ gen -> Rust apply ----------
 
-/// Acceptance test for Phase 3 (PE disassembler). Today the Rust apply returns Fatal for the
-/// Win32 elements that C++ default generation emits, so this is ignored. Run with
-/// `nix develop -c cargo test -p zucchini-oracle -- --ignored`.
+/// Acceptance test for Phase 3 (PE disassembler): Rust applies C++ default (non-raw) patches.
 #[test]
-#[ignore = "needs the PE disassembler (Phase 3)"]
 fn cpp_default_gen_rust_apply_exe() {
     for (name, old, new) in exe_pairs() {
         let patch = cpp_generate(&old, &new, false).unwrap();
@@ -604,3 +601,223 @@ fn hostile_patches_agree_crc_fixed() {
     assert!(bad.is_empty(), "disagreements:\n{}", bad.join("\n"));
     assert!(both_ok >= 500, "too few successful applies: {both_ok}");
 }
+
+/// Same-size mutations of the (mostly code) body of a PE image, to exercise more rel32/abs32 paths.
+fn mutate_pe_variants(rng: &mut Rng, new: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+    let (lo, hi) = (0x400.min(new.len() / 2), new.len() * 7 / 10);
+    let mut out = Vec::new();
+    // (a) random byte flips.
+    let mut a = new.to_vec();
+    for _ in 0..300 {
+        let at = rng.range(lo, hi - 1);
+        a[at] ^= 1 << rng.below(8);
+    }
+    out.push(("flips", a));
+    // (b) injected call/jmp/jcc/rip-relative opcodes with random displacements.
+    let mut b = new.to_vec();
+    for _ in 0..150 {
+        let at = rng.range(lo, hi - 8);
+        let disp = (rng.below(0x40000) as u32).wrapping_sub(0x20000).to_le_bytes();
+        let (op, n): ([u8; 2], usize) = match rng.below(5) {
+            0 => ([0xE8, 0], 1),
+            1 => ([0xE9, 0], 1),
+            2 => ([0x0F, 0x80 + rng.below(16) as u8], 2),
+            3 => ([0xFF, 0x15], 2),
+            _ => ([0x8B, 0x05], 2),
+        };
+        b[at..at + n].copy_from_slice(&op[..n]);
+        b[at + n..at + n + 4].copy_from_slice(&disp);
+    }
+    out.push(("inject-rel32", b));
+    // (c) block moves within the body (same size).
+    let mut c = new.to_vec();
+    for _ in 0..6 {
+        let n = rng.range(16, 2048);
+        let (s, d) = (rng.range(lo, hi - n), rng.range(lo, hi - n));
+        let blk = c[s..s + n].to_vec();
+        c[d..d + n].copy_from_slice(&blk);
+    }
+    out.push(("block-moves", c));
+    out
+}
+
+/// C++ default (non-raw) patches for mutated PE pairs: Rust apply must reproduce `new` exactly.
+#[test]
+fn cpp_default_gen_rust_apply_exe_mutants() {
+    let mut rng = Rng::new(0xE8E8_E9E9);
+    let mut checked = 0;
+    for (name, old, new) in exe_pairs() {
+        for (kind, mutated) in mutate_pe_variants(&mut rng, &new) {
+            for (a, b, label) in [(&old, &mutated, "old->mut"), (&mutated, &new, "mut->new")] {
+                let patch = cpp_generate(a, b, false).unwrap();
+                let out = zucchini::apply(a, &patch)
+                    .unwrap_or_else(|e| panic!("{name}/{kind}/{label}: Rust apply failed: {e}"));
+                assert!(out == *b, "{name}/{kind}/{label}: output differs");
+                assert_eq!(out, cpp_apply(a, &patch).unwrap(), "{name}/{kind}/{label}: differs from C++ apply");
+                checked += 1;
+            }
+        }
+    }
+    eprintln!("exe mutants: {checked} patches applied identically");
+}
+
+/// Random corruptions of C++ default PE patches (new_crc repaired so the reference code paths run):
+/// Rust must never panic and must agree with C++ on success/failure and output bytes.
+#[test]
+fn hostile_pe_patches_agree() {
+    let mut rng = Rng::new(0x0009_EBAD_0001);
+    let mut worker = Worker::spawn();
+    let mut bases = Vec::new();
+    for (name, old, new) in exe_pairs().into_iter().take(3) {
+        let patch = cpp_generate(&old, &new, false).unwrap();
+        bases.push((name, old, patch));
+    }
+    let (mut cases, mut both_ok, mut both_err, mut cpp_crash_rust_err) = (0, 0, 0, 0);
+    let mut bad = Vec::new();
+    for (name, old, patch) in &bases {
+        for k in 0..120 {
+            let mut m = patch.clone();
+            // Favor the tail (reference deltas / extra targets) and the middle (equivalences).
+            for _ in 0..rng.range(1, 3) {
+                let at = if rng.below(2) == 0 { m.len() - 1 - rng.below(m.len().min(4000)) } else { rng.below(m.len()) };
+                match rng.below(3) {
+                    0 => m[at] ^= 1 << rng.below(8),
+                    1 => m[at] = rng.below(256) as u8,
+                    _ => m[at] = m[at].wrapping_add(1),
+                }
+            }
+            cases += 1;
+            let Ok(reader) = zucchini::patch::reader::EnsemblePatchReader::new(&m) else { continue };
+            let rust = match zucchini::apply::apply_buffer_unchecked(old, &reader) {
+                Ok(out) => {
+                    m[20..24].copy_from_slice(&zucchini::crc32::calculate_crc32(&out).to_le_bytes());
+                    zucchini::apply_unverified(old, &m)
+                }
+                Err(e) => Err(e),
+            };
+            let cpp = worker.apply(old, &m);
+            let label = format!("{name} case {k}");
+            match (&rust, cpp) {
+                (Ok(a), Ok(Ok(b))) => {
+                    both_ok += 1;
+                    if *a != b {
+                        bad.push(format!("{label}: outputs differ"));
+                    }
+                }
+                (Err(_), Ok(Err(_))) => both_err += 1,
+                (Err(_), Err(_)) => {
+                    cpp_crash_rust_err += 1;
+                    worker = Worker::spawn();
+                }
+                (r, c) => {
+                    bad.push(format!("{label}: rust ok={} vs C++ {:?}", r.is_ok(), c.map(|x| x.map(|v| v.len()))));
+                    worker = Worker::spawn();
+                }
+            }
+        }
+    }
+    eprintln!("hostile PE: {cases} cases; both ok {both_ok}; both err {both_err}; C++ crashed/Rust err {cpp_crash_rust_err}");
+    assert!(bad.is_empty(), "disagreements:\n{}", bad.join("\n"));
+}
+
+// ---------- Phase 3c: default (non-raw) generation, Rust vs C++ ----------
+
+/// Outcome of comparing Rust and C++ default gen for one pair.
+struct DefaultGenResult {
+    identical: bool,
+    rust_ms: u128,
+    cpp_ms: u128,
+}
+
+/// Rust default gen vs C++ default gen: byte identity (reported, not asserted here), C++ applies
+/// the Rust patch to exactly `new`, Rust apply of it too, and the safety net never fires.
+fn check_default_gen(name: &str, old: &[u8], new: &[u8]) -> DefaultGenResult {
+    let t = std::time::Instant::now();
+    let rust = zucchini::generate_patch_unchecked(old, new).unwrap_or_else(|e| panic!("{name}: rust gen failed: {e}"));
+    let rust_ms = t.elapsed().as_millis();
+    let t = std::time::Instant::now();
+    let cpp = cpp_generate(old, new, false).unwrap_or_else(|rc| panic!("{name}: C++ gen failed {rc}"));
+    let cpp_ms = t.elapsed().as_millis();
+
+    let out = cpp_apply(old, &rust).unwrap_or_else(|rc| panic!("{name}: C++ apply of Rust patch failed {rc}"));
+    assert!(out == new, "{name}: C++ apply of Rust patch differs from new");
+    let out = zucchini::apply(old, &rust).unwrap_or_else(|e| panic!("{name}: Rust apply of Rust patch failed: {e}"));
+    assert!(out == new, "{name}: Rust apply of Rust patch differs from new");
+    let checked = zucchini::generate_patch(old, new).unwrap();
+    assert!(checked == rust, "{name}: safety net fired (generate_patch != generate_patch_unchecked)");
+    DefaultGenResult { identical: rust == cpp, rust_ms, cpp_ms }
+}
+
+fn composite_inputs() -> Vec<(String, Vec<u8>, Vec<u8>)> {
+    let mut rng = Rng::new(0x000C_0490_517E);
+    let s1 = testdata("setup1.exe");
+    let s2 = testdata("setup2.exe");
+    let c1 = testdata("chrome64_1.exe");
+    let c2 = testdata("chrome64_2.exe");
+    let rand = |rng: &mut Rng, n: usize| (0..n).map(|_| rng.below(256) as u8).collect::<Vec<u8>>();
+    let cat = |parts: &[&[u8]]| parts.concat();
+    let mut v = Vec::new();
+    for k in 0..3 {
+        let (p1, q1) = (rand(&mut rng, 1000 + k * 4000), rand(&mut rng, 3000));
+        let (p2, q2) = (rand(&mut rng, 2000 + k * 777), rand(&mut rng, 100 + k * 5000));
+        v.push((format!("rand+setup+rand#{k}"), cat(&[&p1, &s1, &q1]), cat(&[&p2, &s2, &q2])));
+        v.push((format!("rand+setup+rand#{k} rev"), cat(&[&p2, &s2, &q2]), cat(&[&p1, &s1, &q1])));
+    }
+    v.push(("setup1+setup1 -> setup2+setup2".into(), cat(&[&s1, &s1]), cat(&[&s2, &s2])));
+    v.push(("setup1+setup2 -> setup2+setup1".into(), cat(&[&s1, &s2]), cat(&[&s2, &s1])));
+    v.push(("setup1+setup2 -> setup2".into(), cat(&[&s1, &s2]), s2.clone()));
+    v.push(("setup1 -> setup1+setup2".into(), s1.clone(), cat(&[&s1, &s2])));
+    let pad = rand(&mut rng, 5000);
+    v.push(("setup+chrome -> setup'+chrome'".into(), cat(&[&s1, &pad, &c1]), cat(&[&s2, &pad, &c2])));
+    v.push(("chrome+setup -> chrome'+setup'".into(), cat(&[&c1, &s1]), cat(&[&c2, &s2])));
+    v.push(("exe -> random".into(), s1.clone(), rand(&mut rng, 50_000)));
+    v.push(("random -> exe".into(), rand(&mut rng, 50_000), s2.clone()));
+    v.push(("exe -> exe+trailing".into(), s1.clone(), cat(&[&s1, &rand(&mut rng, 777)])));
+    v.push(("truncated exe -> exe".into(), s1[..s1.len() / 2].to_vec(), s2.clone()));
+    v
+}
+
+fn run_default_gen_cases(cases: Vec<(String, Vec<u8>, Vec<u8>)>) {
+    let (mut n_ident, mut bad) = (0, Vec::new());
+    for (name, old, new) in &cases {
+        let r = check_default_gen(name, old, new);
+        eprintln!("{name}: identical={} rust={}ms cpp={}ms", r.identical, r.rust_ms, r.cpp_ms);
+        if r.identical {
+            n_ident += 1;
+        } else {
+            bad.push(name.clone());
+        }
+    }
+    eprintln!("default gen byte-identical: {n_ident}/{}", cases.len());
+    assert!(bad.is_empty(), "not byte-identical: {bad:?}");
+}
+
+#[test]
+fn default_gen_exe_pairs_byte_identical() {
+    run_default_gen_cases(exe_pairs().into_iter().map(|(n, a, b)| (n.to_string(), a, b)).collect());
+}
+
+#[test]
+fn default_gen_exe_mutants_byte_identical() {
+    let mut rng = Rng::new(0xE8E8_E9E9);
+    let mut cases = Vec::new();
+    for (name, old, new) in exe_pairs() {
+        for (kind, mutated) in mutate_pe_variants(&mut rng, &new) {
+            cases.push((format!("{name}/{kind}/old->mut"), old.clone(), mutated.clone()));
+            cases.push((format!("{name}/{kind}/mut->new"), mutated, new.clone()));
+        }
+    }
+    run_default_gen_cases(cases);
+}
+
+#[test]
+fn default_gen_composites_byte_identical() {
+    run_default_gen_cases(composite_inputs());
+}
+
+#[test]
+fn default_gen_random_pairs() {
+    // No PE inside: must equal the C++ default (== raw) patch.
+    run_default_gen_cases(all_pairs(40).into_iter().filter(|(n, _, _)| n.starts_with("random")).collect());
+}
+

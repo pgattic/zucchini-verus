@@ -143,7 +143,7 @@ pub fn apply_references_correction(
             let mut targets = TargetPool::new();
             let mut g = 0;
             while g < sub_groups.len() {
-                let refs = old_disasm.read_references(sub_groups[g].type_tag, 0, old_size);
+                let refs = old_disasm.try_read_references(sub_groups[g].type_tag, 0, old_size)?;
                 targets.insert_targets_from_references(&refs);
                 g += 1;
             }
@@ -163,9 +163,10 @@ pub fn apply_references_correction(
                 let new_group = new_groups
                     .get(group.type_tag.value() as usize)
                     .ok_or(fatal("Missing new reference group"))?;
+                let mut ref_writer = new_disasm.make_writer(new_group.type_tag);
                 let mut equiv_source = patch.equivalence_source();
                 while let Some(eq) = equiv_source.get_next() {
-                    let refs = old_disasm.read_references(group.type_tag, eq.src_offset, eq.src_end());
+                    let refs = old_disasm.try_read_references(group.type_tag, eq.src_offset, eq.src_end())?;
                     let mut r = 0;
                     while r < refs.len() {
                         let mut reference = refs[r];
@@ -187,7 +188,7 @@ pub fn apply_references_correction(
                             .location
                             .wrapping_sub(eq.src_offset)
                             .wrapping_add(eq.dst_offset);
-                        new_disasm.write_reference(new_group.type_tag, new_image, reference);
+                        ref_writer.put_next(new_image, reference)?;
                     }
                 }
             }
