@@ -1,0 +1,14 @@
+[package]
+name = "zucchini-oracle"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Differential-testing oracle: stock Chromium Zucchini C++ via zucchini-sys"
+license = "BSD-3-Clause"
+
+[dependencies]
+zucchini-sys = { version = "=0.1.1", default-features = false }
+zucchini = { path = "../zucchini" }
+
+[dev-dependencies]
+zucchini-verified = { path = "../zucchini-verified" }

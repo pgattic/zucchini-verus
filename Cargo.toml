@@ -1,3 +1,7 @@
 [workspace]
-members = ["crates/zucchini", "crates/zucchini-cli"]
+members = ["crates/zucchini", "crates/zucchini-cli", "crates/zucchini-oracle", "crates/zucchini-verified"]
 resolver = "3"
+
+# Randomized differential tests run suffix-array generation on up to 256 KiB inputs.
+[profile.dev.package.zucchini]
+opt-level = 3

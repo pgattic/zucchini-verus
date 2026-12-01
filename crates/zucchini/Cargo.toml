@@ -6,3 +6,5 @@ description = "Rust port of Chromium's Zucchini binary patcher"
 license = "BSD-3-Clause"
 
 [dependencies]
+# Verified raw patch application (see docs/PHASE1.md). The only allowed dependency.
+zucchini-verified = { path = "../zucchini-verified" }

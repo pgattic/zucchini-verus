@@ -21,7 +21,8 @@ pub use apply::apply_buffer;
 pub use r#gen::{generate_buffer, generate_buffer_raw};
 pub use status::{Error, Status};
 
-/// Applies the serialized `patch` to `old`, returning the new image.
+/// Applies the serialized `patch` to `old`, returning the new image. Raw (all-`NoOp`)
+/// patches go through the formally verified applier; see `apply`.
 /// Patch parse failures are reported as `PatchReadError`.
 pub fn apply(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
     let reader = patch::reader::EnsemblePatchReader::new(patch)?;
@@ -29,9 +30,41 @@ pub fn apply(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 /// Generates a serialized raw (no disassembler) patch from `old` to `new`.
+///
+/// The output is certified (Phase 2, theorem T4 in `docs/PHASE2.md`): when
+/// both files are non-empty and at most `u32::MAX` bytes, the returned patch
+/// is proven to make the verified applier reproduce `new` exactly. The
+/// generator's candidate is kept when the verified apply reproduces `new`;
+/// otherwise a proven literal patch (the whole new file as extra data) is
+/// returned. Empty files cannot be expressed in patch format 2.0 (a C++
+/// limitation), so for them the uncertified candidate is returned as is.
 pub fn generate_raw_patch(old: &[u8], new: &[u8]) -> Result<Vec<u8>, Error> {
+    let candidate = generate_raw_patch_uncertified(old, new)?;
+    let certifiable = !old.is_empty()
+        && !new.is_empty()
+        && u32::try_from(old.len()).is_ok()
+        && u32::try_from(new.len()).is_ok();
+    if certifiable {
+        Ok(zucchini_verified::certify::certify(old, new, candidate))
+    } else {
+        Ok(candidate)
+    }
+}
+
+/// The raw generator's output without the Phase 2 certification step.
+/// Used by differential tests that compare generator output with C++.
+#[doc(hidden)]
+pub fn generate_raw_patch_uncertified(old: &[u8], new: &[u8]) -> Result<Vec<u8>, Error> {
     let writer = generate_buffer_raw(old, new)?;
     let mut out = Vec::with_capacity(writer.serialized_size());
     writer.serialize_into(&mut out)?;
     Ok(out)
+}
+
+/// Like `apply` but always uses the unverified port of `zucchini_apply.cc`.
+/// Reference implementation for the differential tests of the verified apply.
+#[doc(hidden)]
+pub fn apply_unverified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
+    let reader = patch::reader::EnsemblePatchReader::new(patch)?;
+    apply::apply_buffer_unverified(old, &reader)
 }

@@ -1,0 +1,20 @@
+[package]
+name = "zucchini-verified"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Verus-verified building blocks for the Zucchini port"
+license = "BSD-3-Clause"
+
+[dependencies]
+# Must match the vstd bundled with the Verus in the flake (see docs/VERUS.md).
+vstd = "=0.0.0-2026-09-06-0133"
+
+[package.metadata.verus]
+verify = true
+
+[dev-dependencies]
+zucchini = { path = "../zucchini" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_keep_ghost)'] }

@@ -394,6 +394,7 @@ impl<'a> PatchElementReader<'a> {
 /// Reader for an ensemble patch: a header plus a list of elements.
 #[derive(Debug, Clone)]
 pub struct EnsemblePatchReader<'a> {
+    buffer: &'a [u8],
     header: PatchHeader,
     elements: Vec<PatchElementReader<'a>>,
 }
@@ -437,7 +438,7 @@ impl<'a> EnsemblePatchReader<'a> {
         if !source.is_empty() {
             return Err(read_err("Patch was not fully consumed."));
         }
-        Ok(EnsemblePatchReader { header, elements })
+        Ok(EnsemblePatchReader { buffer, header, elements })
     }
 
     /// Checks the old image's size and CRC32 against the header.
@@ -450,6 +451,11 @@ impl<'a> EnsemblePatchReader<'a> {
     pub fn check_new_file(&self, new_image: &[u8]) -> bool {
         new_image.len() == self.header.new_size as usize
             && calculate_crc32(new_image) == self.header.new_crc
+    }
+
+    /// The serialized patch this reader was parsed from.
+    pub fn patch_bytes(&self) -> &'a [u8] {
+        self.buffer
     }
 
     pub fn header(&self) -> &PatchHeader {

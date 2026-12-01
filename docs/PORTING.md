@@ -10,7 +10,8 @@ decisions and the non-obvious C++ semantics that a faithful port must keep.
   `nix develop -c cargo build`, `nix develop -c cargo test`,
   `nix develop -c cargo clippy --all-targets`. Never use `nix build`.
 - New files must be `git add`ed (the flake only sees tracked files). Do not commit.
-- No external crate dependencies in `crates/zucchini` (keeps it Verus-friendly).
+- The only dependency of `crates/zucchini` is `zucchini-verified` (and transitively
+  `vstd`), used for the verified raw apply. No other external crates.
   Dev-dependencies are allowed only if clearly needed; prefer a tiny in-tree PRNG
   for randomized tests.
 - No `unsafe`. No panics on untrusted input (patch bytes, old/new images):

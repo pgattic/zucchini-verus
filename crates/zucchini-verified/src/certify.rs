@@ -1,0 +1,66 @@
+//! Phase 2: certification of untrusted patch candidates. See
+//! `docs/PHASE2.md`.
+
+use vstd::prelude::*;
+
+use crate::apply::apply_verified;
+use crate::literal::literal_patch;
+#[cfg(verus_keep_ghost)]
+use crate::apply_spec::{apply_spec, Status};
+
+verus! {
+
+/// Byte equality of two slices, with a verified loop.
+pub fn bytes_equal(a: &[u8], b: &[u8]) -> (r: bool)
+    ensures
+        r == (a@ == b@),
+{
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i: usize = 0;
+    while i < a.len()
+        invariant
+            a@.len() == b@.len(),
+            0 <= i <= a@.len(),
+            forall|j: int| 0 <= j < i ==> a@[j] == b@[j],
+        decreases a@.len() - i,
+    {
+        if a[i] != b[i] {
+            proof {
+                assert(a@[i as int] != b@[i as int]);
+            }
+            return false;
+        }
+        i += 1;
+    }
+    proof {
+        assert(a@ =~= b@);
+    }
+    true
+}
+
+/// Returns `candidate` if it provably (by running the verified applier)
+/// reproduces `new` from `old`, otherwise the literal fallback patch. Either
+/// way the result applies to exactly `new` (theorem T4). The candidate is
+/// untrusted: nothing is assumed about it.
+pub fn certify(old: &[u8], new: &[u8], candidate: Vec<u8>) -> (r: Vec<u8>)
+    requires
+        0 < old@.len() <= 0xFFFF_FFFF,
+        0 < new@.len() <= 0xFFFF_FFFF,
+    ensures
+        apply_spec(old@, r@) == Ok::<Seq<u8>, Status>(new@),
+{
+    match apply_verified(old, &candidate) {
+        Ok(v) => {
+            if bytes_equal(&v, new) {
+                candidate
+            } else {
+                literal_patch(old, new)
+            }
+        },
+        Err(_) => literal_patch(old, new),
+    }
+}
+
+} // verus!

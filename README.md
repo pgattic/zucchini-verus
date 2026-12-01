@@ -15,6 +15,16 @@ Phase 0:
 - Like the C++ tool, a patch involving an empty old or new file is generated but
   cannot be parsed back (elements with zero length are rejected).
 
+Raw patch application (`zucchini::apply`, hence `zucchini -apply`, for patches whose
+elements are all `NoOp`) is formally verified with Verus: total with no panics or
+overflow (T1), output has exactly the header's size and CRC (T2), and output and failure
+status equal the specification (T3). See [`docs/PHASE1.md`](docs/PHASE1.md).
+
+Raw patch generation (`zucchini::generate_raw_patch`, hence `zucchini -gen`) is
+certified: for non-empty files, every patch it returns is proven to reproduce the new
+file exactly under the verified applier (T4), whatever the unverified generator did.
+See [`docs/PHASE2.md`](docs/PHASE2.md).
+
 See `docs/PORTING.md` for porting rules and C++ semantics that must be preserved.
 
 ## Build and test
@@ -24,6 +34,7 @@ The toolchain comes from the Nix flake; run everything through the dev shell:
     nix develop -c cargo build
     nix develop -c cargo test
     nix develop -c cargo clippy --all-targets
+    nix develop -c cargo verus verify -p zucchini-verified   # Verus proofs, see docs/VERUS.md
 
 ## CLI
 
@@ -37,6 +48,25 @@ Exactly one command switch is required. `-keep` is accepted and ignored;
 Zucchini status code (0 on success, 1 invalid parameters, 2 file read error,
 3 file write error, 4 patch read error, 6 invalid old image, 7 invalid new image,
 10 fatal). Failed `-apply` does not leave a partial output file.
+
+
+## Differential testing
+
+`crates/zucchini-oracle` (not published, not a dependency of the core crate) builds stock
+Chromium Zucchini C++ through the crates.io crate `zucchini-sys` (=0.1.1, no optional
+features, so no patched sources) and exposes `cpp_generate` / `cpp_apply`. The dev shell
+provides clang (C++23) and sets `ZUCCHINI_SYS_FROM_SOURCE=1`; the first build of the oracle
+compiles the C++ and takes a few minutes.
+
+    nix develop -c cargo test -p zucchini-oracle
+
+Over ~150 random old/new pairs (mutated copies, unrelated data, up to 256 KiB) plus the
+`setup*.exe` / `chrome64_*.exe` testdata, the tests check: Rust raw gen -> C++ apply, C++ raw
+gen -> Rust apply, Rust raw patch bytes == C++ raw patch bytes, and Rust vs C++ apply on
+thousands of randomly corrupted patches (same success/failure, same status code, same output;
+C++ runs in a separate worker process). `cpp_default_gen_rust_apply_exe` (C++ default,
+non-raw gen -> Rust apply) is `#[ignore]`d until the PE disassembler is ported
+(`cargo test -p zucchini-oracle -- --ignored`).
 
 ## License
 
