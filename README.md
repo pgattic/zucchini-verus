@@ -10,8 +10,8 @@ Phase 0:
 - Patch format 2.0 reader and writer (bit-exact with the C++ implementation).
 - `apply` (old file + patch -> new file) with CRC32 checks.
 - Raw patch generation (suffix-array based equivalence matching, no disassembly).
-- Disassemblers: x86/x64 Windows PE is ported (Phase 3); ELF, DEX and ZTF are not, so
-  files containing only those are patched as raw data.
+- Disassemblers: x86/x64 Windows PE (Phase 3) and ELF x86/x64/AArch32/AArch64 (Phase 4) are ported; DEX and ZTF are not, so
+  files containing only those are patched as raw data. ELF default gen is byte-identical to C++ on the real-binary fixtures for all four architectures, including ARM reference mixers (see `docs/PHASE4.md`).
 - Non-raw `-gen` (`zucchini::generate_patch`) runs the C++ default pipeline (element
   detection, ensemble matching, reference-aware patches for PE images; byte-identical to
   C++ on the PE testdata). Its result is checked with the (unverified) Rust apply and
@@ -72,6 +72,8 @@ thousands of randomly corrupted patches (same success/failure, same status code,
 C++ runs in a separate worker process). Phase 3 adds default (non-raw) gen tests on the PE
 testdata, mutated PE variants and composite inputs: Rust default gen vs C++ default gen
 (byte-identical), C++ and Rust apply of the Rust patch, and C++ default gen -> Rust apply.
+Phase 4a adds the same for real x86 / x86_64 ELF binaries (`ZUCCHINI_ELF_TESTDATA`, skipped when unset): default gen byte-identical on 46 pairs/mutants/composites, plus hostile ELF patches and old images.
+Phase 4c adds aarch64 / armv7l: default gen byte-identical on 54 more pairs/mutants/composites (incl. forced Thumb2 and ARM mode), plus hostile ARM patches and old images.
 
 ## License
 

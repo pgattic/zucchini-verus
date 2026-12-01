@@ -31,6 +31,27 @@
 
         verus = verus-flake.packages.${system}.default;
         verusAnalyzer = verus-flake.packages.${system}.verus-analyzer;
+
+        # ELF test fixtures for the differential tests (all substituted from
+        # cache.nixos.org, nothing is built). Layout: <arch>/<package>/bin/...
+        # x86_64 / aarch64 coreutils are multicall (bin/coreutils), so
+        # coreutils vs coreutils-full is a natural old/new pair; armv7l
+        # coreutils has separate binaries (ls / dir / vdir are near-twins).
+        lp = nixpkgs.legacyPackages;
+        elfTestdata = pkgs.linkFarm "zucchini-elf-testdata" [
+          { name = "x86_64/coreutils"; path = lp.x86_64-linux.coreutils; }
+          { name = "x86_64/coreutils-full"; path = lp.x86_64-linux.coreutils-full; }
+          { name = "x86_64/hello"; path = lp.x86_64-linux.hello; }
+          { name = "i686/coreutils"; path = lp.i686-linux.coreutils; }
+          { name = "i686/gnused"; path = lp.i686-linux.gnused; }
+          { name = "i686/gnugrep"; path = lp.i686-linux.gnugrep; }
+          { name = "aarch64/coreutils"; path = lp.aarch64-linux.coreutils; }
+          { name = "aarch64/coreutils-full"; path = lp.aarch64-linux.coreutils-full; }
+          { name = "aarch64/hello"; path = lp.aarch64-linux.hello; }
+          { name = "armv7l/coreutils"; path = lp.x86_64-linux.pkgsCross.armv7l-hf-multiplatform.coreutils; }
+          { name = "armv7l/gnused"; path = lp.x86_64-linux.pkgsCross.armv7l-hf-multiplatform.gnused; }
+          { name = "armv7l/gnugrep"; path = lp.x86_64-linux.pkgsCross.armv7l-hf-multiplatform.gnugrep; }
+        ];
       in
       {
         packages = {
@@ -56,6 +77,7 @@
           CC = "clang";
           VERUS_Z3_PATH = "${pkgs.z3}/bin/z3";
           VERUS_USE_RUSTUP = "0";
+          ZUCCHINI_ELF_TESTDATA = "${elfTestdata}";
         };
       });
 }

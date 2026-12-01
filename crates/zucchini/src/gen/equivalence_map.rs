@@ -385,8 +385,8 @@ impl EquivalenceMap {
     }
 
     fn sort_by_destination(&mut self) {
-        // Values should be distinct; stable sort keeps ties deterministic.
-        self.candidates.sort_by_key(|c| c.eq.dst_offset);
+        // C++ `std::sort` without tie-break: replicate libstdc++ (see `std_sort`).
+        super::std_sort::std_sort_by(&mut self.candidates, |a, b| a.eq.dst_offset < b.eq.dst_offset);
     }
 
     /// Removes destination overlaps among `candidates` (sorted by

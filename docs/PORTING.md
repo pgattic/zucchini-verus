@@ -44,8 +44,16 @@ decisions and the non-obvious C++ semantics that a faithful port must keep.
 | `disasm/reloc_win32.rs` | `reloc_win32.{h,cc}` |
 | `disasm/abs32_utils.rs` | `abs32_utils.{h,cc}` |
 | `disasm/rel32_finder.rs` | `rel32_finder.{h,cc}` (x86/x64 only) |
+| `disasm/rel32_finder_arm.rs` | `rel32_finder.{h,cc}` ARM parts (`Rel32FinderArm`, `Rel32FinderAArch32` ARM+THUMB2, `Rel32FinderAArch64`) |
+| `disasm/arm_utils.rs` (+ `arm_utils/tests.rs`) | `arm_utils.{h,cc}` (AArch32 A24/T8/T11/T20/T24, AArch64 Immd14/19/26, `ArmAddrTraits`) |
+| `disasm/rel32_utils_arm.rs` | `rel32_utils.{h,cc}` ARM parts (`Rel32ReaderArm`, `Rel32WriterArm`, `arm_copy_disp`, `Rel32MixerArm`, `ReferenceMixer`) |
 | `disasm/rel32_utils.rs` | `rel32_utils.{h,cc}` (x86 parts) |
 | `disasm/win32.rs` | `disassembler_win32.{h,cc}` (x86 + x64) |
+| `disasm/type_elf.rs` | `type_elf.h` (constants, Elf32/Elf64 header readers into normalized structs) |
+| `disasm/reloc_elf.rs` | `reloc_elf.{h,cc}` (`SectionDimensionsElf`, `RelocReaderElf`, `RelocWriterElf`) |
+| `disasm/elf.rs` | `disassembler_elf.{h,cc}`: `DisassemblerElf<T: ElfTraits>` base with the `ElfArch` hook trait (`parse_exec_section`, `post_process_rel32`), `DisassemblerElfIntel` (ElfX86 / ElfX64) |
+| `disasm/elf_arm.rs` | `disassembler_elf.{h,cc}` ARM parts: `ElfAArch32Traits` / `ElfAArch64Traits`, `DisassemblerElfArm<T>` (`DisassemblerElfAArch32` / `DisassemblerElfAArch64`), `is_exec_section_thumb2`, `make_mixer` (`MakeMixRel32`) |
+| `gen/std_sort.rs` | libstdc++ `std::sort` (introsort), used where C++ sorts without a tie-break |
 | `apply.rs` | `zucchini_apply.cc` |
 | `gen/suffix_array.rs` | `suffix_array.h` (SA-IS + naive + SuffixLowerBound) |
 | `gen/image_index.rs`, `gen/reference_set.rs`, `gen/encoded_view.rs` | `image_index.*`, `reference_set.*`, `encoded_view.*` |
@@ -53,8 +61,8 @@ decisions and the non-obvious C++ semantics that a faithful port must keep.
 | `gen/targets_affinity.rs` | `targets_affinity.*` |
 | `gen/ensemble_matcher.rs`, `gen/heuristic_ensemble_matcher.rs` | `ensemble_matcher.*`, `heuristic_ensemble_matcher.*` (detector passed as `Fn(&[u8]) -> Option<Element>`; `ElementFinder` lives in `element_detection.rs`) |
 | `gen/equivalence_map.rs` | `EquivalenceMap` + similarity/extension fns in `equivalence_map.cc` |
-| `element_detection.rs` | `element_detection.{h,cc}` (WIN only; `ElementFinder`, `detect_element_from_disassembler`, `make_disassembler_*`) |
-| `gen/mod.rs` | `zucchini_gen.cc` (raw + executable paths, `generate_buffer_common`; no imposed matches) |
+| `element_detection.rs` | `element_detection.{h,cc}` (WIN + ELF x86/x64/AArch32/AArch64; `ElementFinder`, `detect_element_from_disassembler`, `make_disassembler_*`) |
+| `gen/mod.rs` | `zucchini_gen.cc` (raw + executable paths incl. `ReferenceMixers` in `generate_raw_delta`, `generate_buffer_common`; no imposed matches) |
 | `lib.rs` | public API: `apply`, `generate_raw_patch` (certified), `generate_patch` (default gen + apply safety net, falls back to raw), `generate_patch_unchecked` |
 
 CLI crate `crates/zucchini-cli` (binary `zucchini`) mirrors `main_utils.cc`:
@@ -132,8 +140,11 @@ CLI crate `crates/zucchini-cli` (binary `zucchini`) mirrors `main_utils.cc`:
 ### Gen (raw path only in Phase 0)
 - SA-IS must produce the unique suffix array; test it against the naive sort on
   random inputs (small alphabets and length 0/1/2 edge cases).
-- `EquivalenceMap::SortByDestination` uses `std::sort` with no tie-break; use a
-  stable sort in Rust (gen output need not be byte-identical to C++ in tie cases).
+- `EquivalenceMap::SortByDestination` uses `std::sort` with no tie-break. Ties do occur (two
+  candidates extended back to the same destination with equal similarity; seen on ELF), and the
+  loser of `Prune` depends on the sort order, so `gen/std_sort.rs` reproduces libstdc++'s
+  introsort exactly (the oracle is built against libstdc++). A stable sort gave non-identical
+  (still valid) patches on 2 of 10 ELF pairs.
 - Similarity scores are `f64`; keep the C++ operation order so results match.
   `kMismatchFatal = f64::NEG_INFINITY`.
 - `EquivalenceMap::Prune`: `src_offset += delta` and `dst_offset += delta` are

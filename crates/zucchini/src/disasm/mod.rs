@@ -2,17 +2,27 @@
 //! supported disassemblers.
 
 pub mod abs32_utils;
+pub mod arm_utils;
 pub mod address_translator;
+pub mod elf;
+pub mod elf_arm;
 pub mod noop;
 pub mod rel32_finder;
+pub mod rel32_finder_arm;
 pub mod rel32_utils;
+pub mod rel32_utils_arm;
+pub mod reloc_elf;
 pub mod reloc_win32;
+pub mod type_elf;
 pub mod type_win_pe;
 pub mod win32;
 
 use crate::status::Error;
 use crate::types::{ExecutableType, Offset, PoolTag, Reference, TypeTag};
 
+pub use elf::{detect_elf, DisassemblerElfX64, DisassemblerElfX86};
+pub use elf_arm::{DisassemblerElfAArch32, DisassemblerElfAArch64};
+pub use rel32_utils_arm::ReferenceMixer;
 pub use noop::NoOpDisassembler;
 pub use win32::{detect_win32, quick_detect_win32, DisassemblerWin32, ReferenceWriter};
 
@@ -30,6 +40,10 @@ pub enum Disassembler {
     NoOp(NoOpDisassembler),
     Win32X86(DisassemblerWin32),
     Win32X64(DisassemblerWin32),
+    ElfX86(DisassemblerElfX86),
+    ElfX64(DisassemblerElfX64),
+    ElfAArch32(DisassemblerElfAArch32),
+    ElfAArch64(DisassemblerElfAArch64),
 }
 
 impl Disassembler {
@@ -44,6 +58,10 @@ impl Disassembler {
             ExecutableType::Win32X64 => {
                 DisassemblerWin32::parse(image, exe_type).map(Disassembler::Win32X64)
             }
+            ExecutableType::ElfX86 => DisassemblerElfX86::parse(image).map(Disassembler::ElfX86),
+            ExecutableType::ElfX64 => DisassemblerElfX64::parse(image).map(Disassembler::ElfX64),
+            ExecutableType::ElfAArch32 => DisassemblerElfAArch32::parse(image).map(Disassembler::ElfAArch32),
+            ExecutableType::ElfAArch64 => DisassemblerElfAArch64::parse(image).map(Disassembler::ElfAArch64),
             _ => None,
         }
     }
@@ -52,6 +70,10 @@ impl Disassembler {
         match self {
             Disassembler::NoOp(d) => d.size(),
             Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => d.size(),
+            Disassembler::ElfX86(d) => d.size(),
+            Disassembler::ElfX64(d) => d.size(),
+            Disassembler::ElfAArch32(d) => d.size(),
+            Disassembler::ElfAArch64(d) => d.size(),
         }
     }
 
@@ -59,6 +81,10 @@ impl Disassembler {
         match self {
             Disassembler::NoOp(d) => d.exe_type(),
             Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => d.exe_type(),
+            Disassembler::ElfX86(d) => d.exe_type(),
+            Disassembler::ElfX64(d) => d.exe_type(),
+            Disassembler::ElfAArch32(d) => d.exe_type(),
+            Disassembler::ElfAArch64(d) => d.exe_type(),
         }
     }
 
@@ -66,6 +92,10 @@ impl Disassembler {
         match self {
             Disassembler::NoOp(d) => d.num_equivalence_iterations(),
             Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => d.num_equivalence_iterations(),
+            Disassembler::ElfX86(d) => d.num_equivalence_iterations(),
+            Disassembler::ElfX64(d) => d.num_equivalence_iterations(),
+            Disassembler::ElfAArch32(d) => d.num_equivalence_iterations(),
+            Disassembler::ElfAArch64(d) => d.num_equivalence_iterations(),
         }
     }
 
@@ -75,6 +105,10 @@ impl Disassembler {
         match self {
             Disassembler::NoOp(d) => d.reference_groups(),
             Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => d.reference_groups(),
+            Disassembler::ElfX86(d) => d.reference_groups(),
+            Disassembler::ElfX64(d) => d.reference_groups(),
+            Disassembler::ElfAArch32(d) => d.reference_groups(),
+            Disassembler::ElfAArch64(d) => d.reference_groups(),
         }
     }
 
@@ -89,6 +123,10 @@ impl Disassembler {
     ) -> Result<Vec<Reference>, Error> {
         match self {
             Disassembler::NoOp(d) => Ok(d.read_references(type_tag, lo, hi)),
+            Disassembler::ElfX86(d) => d.try_read_references(type_tag, lo, hi),
+            Disassembler::ElfX64(d) => d.try_read_references(type_tag, lo, hi),
+            Disassembler::ElfAArch32(d) => d.try_read_references(type_tag, lo, hi),
+            Disassembler::ElfAArch64(d) => d.try_read_references(type_tag, lo, hi),
             Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => {
                 d.try_read_references(type_tag, lo, hi)
             }
@@ -109,6 +147,26 @@ impl Disassembler {
         match self {
             Disassembler::NoOp(_) => ReferenceWriter::Empty,
             Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => d.make_writer(type_tag),
+            Disassembler::ElfX86(d) => d.make_writer(type_tag),
+            Disassembler::ElfX64(d) => d.make_writer(type_tag),
+            Disassembler::ElfAArch32(d) => d.make_writer(type_tag),
+            Disassembler::ElfAArch64(d) => d.make_writer(type_tag),
+        }
+    }
+
+    /// `ReferenceGroup::GetMixer`: a mixer for `type_tag` (ARM rel32 types),
+    /// or `None` for groups without one. `old_image` / `new_image` are the
+    /// images passed to `GenerateExecutableElement`.
+    pub fn make_mixer<'a>(
+        &self,
+        type_tag: TypeTag,
+        old_image: &'a [u8],
+        new_image: &'a [u8],
+    ) -> Option<Box<dyn ReferenceMixer + 'a>> {
+        match self {
+            Disassembler::ElfAArch32(d) => d.make_mixer(type_tag, old_image, new_image),
+            Disassembler::ElfAArch64(d) => d.make_mixer(type_tag, old_image, new_image),
+            _ => None,
         }
     }
 
@@ -131,6 +189,7 @@ mod tests {
         assert!(Disassembler::make(&[0; 4], ExecutableType::Win32X64).is_none());
         assert!(Disassembler::make(&[0; 4], ExecutableType::Unknown).is_none());
         assert!(Disassembler::make(&[0; 4], ExecutableType::ElfX86).is_none());
+        assert!(Disassembler::make(&[0; 4], ExecutableType::ElfX64).is_none());
         let d = Disassembler::make(&[0; 4], ExecutableType::NoOp).unwrap();
         assert_eq!(d.size(), 4);
     }

@@ -27,6 +27,8 @@ use super::abs32_utils::{
 use super::address_translator::{AddressTranslator, TranslatorStatus, Unit, RVA_BOUND};
 use super::rel32_finder::{Abs32GapFinder, Rel32Finder};
 use super::rel32_utils::{Rel32ReaderX86, Rel32WriterX86};
+use super::arm_utils::{AddrTraitsA24, AddrTraitsImmd14, AddrTraitsImmd19, AddrTraitsImmd26, AddrTraitsT11, AddrTraitsT20, AddrTraitsT24, AddrTraitsT8};
+use super::rel32_utils_arm::Rel32WriterArm;
 use super::reloc_win32::{
     find_reloc_blocks, RelocReaderWin32, RelocRvaReaderWin32, RelocWriterWin32,
 };
@@ -98,6 +100,16 @@ pub enum ReferenceWriter {
     Reloc(RelocWriterWin32),
     Abs32(Abs32WriterWin32),
     Rel32(Rel32WriterX86),
+    /// ELF `RelocWriterElf`.
+    ElfReloc(super::reloc_elf::RelocWriterElf),
+    ArmA24(Rel32WriterArm<AddrTraitsA24>),
+    ArmT8(Rel32WriterArm<AddrTraitsT8>),
+    ArmT11(Rel32WriterArm<AddrTraitsT11>),
+    ArmT20(Rel32WriterArm<AddrTraitsT20>),
+    ArmT24(Rel32WriterArm<AddrTraitsT24>),
+    ArmImmd14(Rel32WriterArm<AddrTraitsImmd14>),
+    ArmImmd19(Rel32WriterArm<AddrTraitsImmd19>),
+    ArmImmd26(Rel32WriterArm<AddrTraitsImmd26>),
 }
 
 impl ReferenceWriter {
@@ -110,6 +122,15 @@ impl ReferenceWriter {
                 Ok(())
             }
             ReferenceWriter::Rel32(w) => w.put_next(image, r),
+            ReferenceWriter::ElfReloc(w) => w.put_next(image, r),
+            ReferenceWriter::ArmA24(w) => w.put_next(image, r),
+            ReferenceWriter::ArmT8(w) => w.put_next(image, r),
+            ReferenceWriter::ArmT11(w) => w.put_next(image, r),
+            ReferenceWriter::ArmT20(w) => w.put_next(image, r),
+            ReferenceWriter::ArmT24(w) => w.put_next(image, r),
+            ReferenceWriter::ArmImmd14(w) => w.put_next(image, r),
+            ReferenceWriter::ArmImmd19(w) => w.put_next(image, r),
+            ReferenceWriter::ArmImmd26(w) => w.put_next(image, r),
         }
     }
 }

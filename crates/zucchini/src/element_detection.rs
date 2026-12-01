@@ -1,20 +1,25 @@
-//! Port of `element_detection.{h,cc}`. Only the WIN path exists: ELF, DEX and
-//! ZTF disassemblers are not ported, so those types are never detected and
-//! `Disassembler::make` returns `None` for them (as C++ does when the
-//! architecture is compiled out).
+//! Port of `element_detection.{h,cc}` for the oracle build configuration
+//! (ENABLE_WIN=1, ENABLE_ELF=1, ENABLE_DEX=0, ENABLE_ZTF=0); DEX and ZTF are
+//! compiled out as in the oracle.
 
-use crate::disasm::{detect_win32, Disassembler};
+use crate::disasm::{detect_elf, detect_win32, Disassembler};
 use crate::types::{Element, ExecutableType, Offset};
 
 /// Programs smaller than this are never detected (`kMinProgramSize`).
 pub const MIN_PROGRAM_SIZE: usize = 16;
 
-/// Tries every supported disassembler on `image` in C++ order (Win32 x86, then
-/// x64) and returns the first that parses and is at least `MIN_PROGRAM_SIZE`
+/// Tries every supported disassembler on `image` in C++ order (Win32 x86, x64, ELF x86, x64,
+/// AArch32, AArch64) and returns the first that parses and is at least `MIN_PROGRAM_SIZE`
 /// bytes. There is no fallback to `NoOp`.
 pub fn make_disassembler_without_fallback(image: &[u8]) -> Option<Disassembler> {
-    let (exe_type, _) = detect_win32(image, MIN_PROGRAM_SIZE)?;
+    let (exe_type, _) = detect_without_fallback(image)?;
     Disassembler::make(image, exe_type)
+}
+
+/// `MakeDisassemblerWithoutFallback` order: Win32 x86, x64, ELF x86, x64, AArch32, AArch64.
+/// Returns the type and `size()`.
+fn detect_without_fallback(image: &[u8]) -> Option<(ExecutableType, usize)> {
+    detect_win32(image, MIN_PROGRAM_SIZE).or_else(|| detect_elf(image, MIN_PROGRAM_SIZE))
 }
 
 /// Parses `image` as `exe_type`. `NoOp` always succeeds; unsupported or
@@ -25,7 +30,7 @@ pub fn make_disassembler_of_type(image: &[u8], exe_type: ExecutableType) -> Opti
 
 /// Element (starting at offset 0) detected at the start of `image`.
 pub fn detect_element_from_disassembler(image: &[u8]) -> Option<Element> {
-    let (exe_type, size) = detect_win32(image, MIN_PROGRAM_SIZE)?;
+    let (exe_type, size) = detect_without_fallback(image)?;
     Some(Element::new(0, size, exe_type))
 }
 
@@ -75,6 +80,8 @@ mod tests {
     fn of_type() {
         assert!(make_disassembler_of_type(&[1, 2, 3], ExecutableType::NoOp).is_some());
         assert!(make_disassembler_of_type(&[0; 64], ExecutableType::ElfX86).is_none());
+        assert!(make_disassembler_of_type(&[0; 64], ExecutableType::ElfAArch32).is_none());
+        assert!(make_disassembler_of_type(&[0; 64], ExecutableType::ElfAArch64).is_none());
         assert!(make_disassembler_of_type(&[0; 64], ExecutableType::Unknown).is_none());
     }
 

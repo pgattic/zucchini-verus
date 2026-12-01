@@ -9,10 +9,13 @@ pub mod equivalence_map;
 pub mod heuristic_ensemble_matcher;
 pub mod image_index;
 pub mod reference_set;
+pub mod std_sort;
 pub mod suffix_array;
 pub mod targets_affinity;
 
 use std::collections::BTreeMap;
+
+use crate::disasm::ReferenceMixer;
 
 use crate::element_detection::{detect_element_from_disassembler, make_disassembler_of_type};
 use crate::offset_mapper::OffsetMapper;
@@ -23,7 +26,7 @@ use crate::patch::writer::{
     ReferenceDeltaSink, TargetSink,
 };
 use crate::status::{Error, Status};
-use crate::types::{BufferRegion, Element, ElementMatch, ExecutableType, Offset, PoolTag};
+use crate::types::{BufferRegion, Element, ElementMatch, ExecutableType, Offset, PoolTag, TypeTag};
 
 use encoded_view::EncodedView;
 use ensemble_matcher::EnsembleMatcher;
@@ -41,6 +44,11 @@ const MIN_LABEL_AFFINITY: f64 = 64.0;
 const fn fatal(reason: &'static str) -> Error {
     Error::new(Status::Fatal, reason)
 }
+
+
+/// `std::map<TypeTag, std::unique_ptr<ReferenceMixer>>`: one entry per
+/// reference group of the old disassembler, `None` for groups without a mixer.
+pub type ReferenceMixers<'a> = BTreeMap<TypeTag, Option<Box<dyn ReferenceMixer + 'a>>>;
 
 /// Writes all equivalences, and the bytes of `new_image` not covered by them
 /// ("extra data"), to `patch_writer`.
@@ -77,13 +85,14 @@ pub fn generate_equivalences_and_extra_data(
 
 /// Emits all bytewise differences within equivalences as raw delta.
 ///
-/// Reference bytes are skipped as C++ does. Win32 (the only ported
-/// architecture) has no reference mixers, so nothing is emitted for them.
+/// Reference bytes are skipped unless the reference group has a mixer (ARM),
+/// in which case the bytes that differ after mixing are emitted.
 pub fn generate_raw_delta(
     old_image: &[u8],
     new_image: &[u8],
     equivalence_map: &EquivalenceMap,
     new_image_index: &ImageIndex<'_>,
+    reference_mixers: &ReferenceMixers<'_>,
     patch_writer: &mut PatchElementWriter,
 ) -> Result<(), Error> {
     let mut raw_delta_sink = RawDeltaSink::new();
@@ -105,9 +114,34 @@ pub fn generate_raw_delta(
                     Some(set) => set.width(),
                     None => return Err(fatal("Missing reference set.")),
                 };
-                // No mixer: the reference has its own flow (reference delta).
+                let Some(mixer) = reference_mixers.get(&type_tag) else {
+                    return Err(fatal("Missing reference mixer entry."));
+                };
                 if width == 0 {
                     return Err(fatal("Zero-width reference."));
+                }
+                if (i as u64) + (width as u64) > equivalence.length as u64 {
+                    return Err(fatal("Reference straddles an equivalence."));
+                }
+                // Reference delta has its own flow. With a mixer (ARM), the
+                // reference is mixed with other bits that may change, so the
+                // changed bits go into raw delta.
+                if let Some(mixer) = mixer {
+                    let src = equivalence.src_offset + i;
+                    let mixed = mixer.mix(src, equivalence.dst_offset + i)?;
+                    let bytes = mixed.as_slice();
+                    let mut j: Offset = 0;
+                    while j < width {
+                        let Some(&b) = bytes.get(j as usize) else {
+                            return Err(fatal("Mixed reference shorter than width."));
+                        };
+                        let diff = b.wrapping_sub(old_image[(src + j) as usize]) as i8;
+                        if diff != 0 {
+                            raw_delta_sink
+                                .put_next(RawDeltaUnit { copy_offset: base_copy_offset + i + j, diff });
+                        }
+                        j += 1;
+                    }
                 }
                 i += width;
                 if i > equivalence.length {
@@ -312,7 +346,8 @@ pub fn generate_raw_element(
     patch_writer.set_reference_delta_sink(ReferenceDeltaSink::new());
 
     generate_equivalences_and_extra_data(new_image, &equivalences, patch_writer)?;
-    generate_raw_delta(old_image, new_image, &equivalences, &new_image_index, patch_writer)
+    let reference_mixers = ReferenceMixers::new();
+    generate_raw_delta(old_image, new_image, &equivalences, &new_image_index, &reference_mixers, patch_writer)
 }
 
 /// Generates a patch treating both files as one raw (NoOp) element, like
@@ -405,10 +440,22 @@ pub fn generate_executable_element(
             )?;
         }
     }
-    // Win32 reference groups have no mixers.
+    // Mixers come from the old disassembler's groups (src = old image, dst = new image).
+    let mut reference_mixers = ReferenceMixers::new();
+    for group in old_disasm.reference_groups() {
+        reference_mixers
+            .insert(group.type_tag, old_disasm.make_mixer(group.type_tag, old_image, new_image));
+    }
     patch_writer.set_reference_delta_sink(reference_delta_sink);
     generate_equivalences_and_extra_data(new_image, &equivalences, patch_writer)?;
-    generate_raw_delta(old_image, new_image, &equivalences, &new_image_index, patch_writer)
+    generate_raw_delta(
+        old_image,
+        new_image,
+        &equivalences,
+        &new_image_index,
+        &reference_mixers,
+        patch_writer,
+    )
 }
 
 fn check_sizes(old: &[u8], new: &[u8]) -> Result<(), Error> {
