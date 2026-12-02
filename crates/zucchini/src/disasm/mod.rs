@@ -6,6 +6,7 @@ pub mod arm_utils;
 pub mod address_translator;
 pub mod elf;
 pub mod elf_arm;
+pub mod elf_verified;
 pub mod noop;
 pub mod rel32_finder;
 pub mod rel32_finder_arm;
@@ -21,8 +22,8 @@ pub mod win32_verified;
 use crate::status::Error;
 use crate::types::{ExecutableType, Offset, PoolTag, Reference, TypeTag};
 
-pub use elf::{detect_elf, DisassemblerElfX64, DisassemblerElfX86};
-pub use elf_arm::{DisassemblerElfAArch32, DisassemblerElfAArch64};
+pub use elf_verified::{detect_elf, DisassemblerElfAArch32, DisassemblerElfAArch64, DisassemblerElfX64, DisassemblerElfX86};
+
 pub use rel32_utils_arm::ReferenceMixer;
 pub use noop::NoOpDisassembler;
 pub use win32::ReferenceWriter;

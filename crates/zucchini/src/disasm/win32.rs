@@ -113,7 +113,9 @@ pub enum ReferenceWriter {
     Rel32(Rel32WriterX86),
     /// Writer of the verified Win32 disassembler (the one used by `Disassembler`).
     Win32(VerifiedWriter),
-    /// ELF `RelocWriterElf`.
+    /// Writer of the verified ELF Intel disassemblers (Phase 7a).
+    ElfVerified(super::elf_verified::VerifiedElfWriter),
+    /// ELF `RelocWriterElf` (unverified ARM base).
     ElfReloc(super::reloc_elf::RelocWriterElf),
     ArmA24(Rel32WriterArm<AddrTraitsA24>),
     ArmT8(Rel32WriterArm<AddrTraitsT8>),
@@ -137,6 +139,7 @@ impl ReferenceWriter {
             ReferenceWriter::Rel32(w) => w.put_next(image, r),
             ReferenceWriter::Win32(w) => w.0.put_next(image, r).map_err(|_| fatal("verified win32 writer: fatal")),
             ReferenceWriter::ElfReloc(w) => w.put_next(image, r),
+            ReferenceWriter::ElfVerified(w) => w.0.put_next(image, r).map_err(|_| fatal("verified elf writer: fatal")),
             ReferenceWriter::ArmA24(w) => w.put_next(image, r),
             ReferenceWriter::ArmT8(w) => w.put_next(image, r),
             ReferenceWriter::ArmT11(w) => w.put_next(image, r),

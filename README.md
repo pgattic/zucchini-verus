@@ -27,7 +27,7 @@ status equal the specification `apply_spec` (T3), which transliterates
 `ApplyReferencesCorrection`. See [`docs/PHASE1.md`](docs/PHASE1.md) and
 [`docs/PHASE5.md`](docs/PHASE5.md).
 
-Trust statement: the disassemblers (PE / ELF reference finding and writing) are NOT verified.
+Trust statement (Phase 5 baseline; PE and ELF are now verified, see below): the disassemblers (reference finding and writing) were NOT verified.
 They sit behind the trait `zucchini_verified::disasm_model::Disasm`, whose methods are
 specified against *uninterpreted* spec functions (`dm_parse`, `dm_groups`, `dm_read`,
 `dm_write`). The only thing trusted about a disassembler is that each method is a
@@ -47,7 +47,14 @@ gen. For PE elements only determinism and a platform assumption remain trusted: 
 `global size_of usize == 8` (a 64-bit target), which Verus does not check, so a `const` assertion makes 32-bit
 builds fail to compile. Which references the PE disassembler finds is not proven; it is checked by differential
 tests against the unverified port (kept only as a test reference) and against C++ (byte-identical default gen).
-The ELF disassemblers remain unverified and trusted not to panic.
+The ELF disassemblers (`Ex86` / `Ex64` in Phase 7a, `EA32` / `EA64` in Phases 7b / 7c,
+[`docs/PHASE7.md`](docs/PHASE7.md)) get the same treatment: `crates/zucchini-verified/src/elf/` (ELF header /
+section / segment parsing, relocation sections, the `DisassemblerElf` base, `DisassemblerElfIntel`,
+`DisassemblerElfArm` incl. the AArch32 Thumb2 heuristic) and `src/arm/` (ARM branch utilities, rel32 finders,
+readers, writers and the reference mixer) are proven total, `Disassembler::ElfX86 / ElfX64 / ElfAArch32 /
+ElfAArch64` use them for apply and gen, and the unverified ports are test references. After Phase 7 no supported
+element type (PE x86 / x64, ELF x86 / x64 / AArch32 / AArch64, NoOp) relies on an unverified disassembler for
+panic-freedom; the remaining trusted glue is listed in `docs/PHASE7.md` (final trust statement).
 
 See `docs/PORTING.md` for porting rules and C++ semantics that must be preserved.
 

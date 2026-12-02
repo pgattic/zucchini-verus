@@ -106,8 +106,8 @@ fn elf_layout(img: &[u8]) -> Option<Layout> {
     macro_rules! layout {
         ($d:expr) => {{
             let b = $d.base();
-            let ex = b.exec_headers().iter().map(|h| (h.sh_offset, h.sh_size)).collect();
-            let rl = b.reloc_section_dims().iter().map(|d| (d.region.lo(), d.region.hi())).collect();
+            let ex = b.exec_headers.iter().map(|h| (h.sh_offset, h.sh_size)).collect();
+            let rl = b.reloc_section_dims.iter().map(|d| (d.region.lo(), d.region.hi())).collect();
             return Some((ex, rl));
         }};
     }
@@ -814,20 +814,20 @@ fn arm_exec_section_modes() {
     for (name, img) in [("a32 coreutils", &c.a32_cu), ("a32 sed", &c.a32_sed), ("a32 grep", &c.a32_grep)] {
         let d = DisassemblerElfAArch32::parse(img).unwrap_or_else(|| panic!("{name}: not parsed"));
         let mut modes = Vec::new();
-        for h in d.base().exec_headers() {
-            modes.push((h.sh_size, zucchini::disasm::elf_arm::is_exec_section_thumb2(d.base().image(), h)));
+        for h in d.base().exec_headers.iter() {
+            modes.push((h.sh_size, zucchini::disasm::elf_verified::is_exec_section_thumb2(&d.base().image, h)));
         }
         eprintln!("{name}: exec sections (size, thumb2): {modes:?}");
     }
     // Synthetic: force each mode on a real image and check the classification.
     let d = DisassemblerElfAArch32::parse(&c.a32_sed).unwrap();
     let (lo, hi) = exec_range(&c.a32_sed);
-    let hdr = d.base().exec_headers().iter().find(|h| h.sh_offset as usize == lo).copied().unwrap();
+    let hdr = d.base().exec_headers.iter().find(|h| h.sh_offset as usize == lo).copied().unwrap();
     let mut img = c.a32_sed.clone();
     force_mode(&mut img, lo, hi, true);
-    assert!(!zucchini::disasm::elf_arm::is_exec_section_thumb2(&img, &hdr) || hdr.sh_addr % 4 != 0 || hdr.sh_size % 4 != 0);
+    assert!(!zucchini::disasm::elf_verified::is_exec_section_thumb2(&img, &hdr) || hdr.sh_addr % 4 != 0 || hdr.sh_size % 4 != 0);
     force_mode(&mut img, lo, hi, false);
-    assert!(zucchini::disasm::elf_arm::is_exec_section_thumb2(&img, &hdr));
+    assert!(zucchini::disasm::elf_verified::is_exec_section_thumb2(&img, &hdr));
 }
 
 #[test]

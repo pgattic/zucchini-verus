@@ -7,7 +7,9 @@
 pub mod buffer_source;
 pub mod crc32;
 pub mod sort;
+pub mod arm;
 pub mod pe;
+pub mod elf;
 pub mod offset_mapper;
 pub mod target_pool;
 pub mod disasm_model;

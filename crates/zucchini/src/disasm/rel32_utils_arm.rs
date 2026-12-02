@@ -169,6 +169,11 @@ pub struct MixedReference {
 }
 
 impl MixedReference {
+    /// A mixed reference of `len` (at most 4) bytes.
+    pub fn new(bytes: [u8; 4], len: usize) -> Self {
+        MixedReference { bytes, len: len.min(4) }
+    }
+
     pub fn as_slice(&self) -> &[u8] {
         &self.bytes[..self.len]
     }

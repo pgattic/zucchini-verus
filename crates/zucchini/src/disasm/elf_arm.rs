@@ -1,5 +1,5 @@
-//! Port of `DisassemblerElfArm<TRAITS>`, `DisassemblerElfAArch32` and
-//! `DisassemblerElfAArch64` from `disassembler_elf.{h,cc}`, on top of the
+//! Port of `DisassemblerElfArm<TRAITS>`, `UnverifiedElfAArch32` and
+//! `UnverifiedElfAArch64` from `disassembler_elf.{h,cc}`, on top of the
 //! [`DisassemblerElf`] base and the ARM utilities.
 //!
 //! Reference groups (type tag == pool-ordered index):
@@ -106,7 +106,7 @@ impl ElfArmTraits for ElfAArch64Traits {
     const AARCH32: bool = false;
 }
 
-/// `DisassemblerElfAArch32::IsExecSectionThumb2`: heuristic distinguishing ARM
+/// `UnverifiedElfAArch32::IsExecSectionThumb2`: heuristic distinguishing ARM
 /// from THUMB2 mode for an executable section.
 pub fn is_exec_section_thumb2(image: &[u8], section: &Shdr) -> bool {
     // ARM mode requires 4-byte alignment.
@@ -227,8 +227,10 @@ pub struct DisassemblerElfArm<T: ElfArmTraits> {
     rel32_locations_table: [Vec<Offset>; TABLE_SIZE],
 }
 
-pub type DisassemblerElfAArch32 = DisassemblerElfArm<ElfAArch32Traits>;
-pub type DisassemblerElfAArch64 = DisassemblerElfArm<ElfAArch64Traits>;
+#[doc(hidden)]
+pub type UnverifiedElfAArch32 = DisassemblerElfArm<ElfAArch32Traits>;
+#[doc(hidden)]
+pub type UnverifiedElfAArch64 = DisassemblerElfArm<ElfAArch64Traits>;
 
 fn fatal(reason: &'static str) -> Error {
     Error::new(Status::Fatal, reason)
@@ -505,11 +507,11 @@ mod tests {
         // BL at rva 0x1004: target = rva + 8 + 4 * 1 = 0x1010. Everything else is
         // `mov r0, r0` (cond AL), so the section is classified as ARM mode.
         let img = build_arm32(&[0x00, 0x00, 0xA0, 0xE1], &[(0x284, vec![0x01, 0x00, 0x00, 0xEB])]);
-        let mut d = DisassemblerElfAArch32::parse(&img).unwrap();
+        let mut d = UnverifiedElfAArch32::parse(&img).unwrap();
         let hdr = d.base().exec_headers()[0];
         assert!(!is_exec_section_thumb2(d.base().image(), &hdr));
         assert_eq!(d.exe_type(), ExecutableType::ElfAArch32);
-        assert!(DisassemblerElfAArch64::parse(&img).is_none());
+        assert!(UnverifiedElfAArch64::parse(&img).is_none());
         assert_eq!(d.rel32_locations(0), &[0x284]);
         for t in 1..5 {
             assert!(d.rel32_locations(t).is_empty());
@@ -556,7 +558,7 @@ mod tests {
         // Zero fill: no AL-conditioned words, so THUMB2. T24 BL at 0x284 (rva 0x1004):
         // hw1 0xF000, hw2 0xF804 (S=0, J1=J2=1, imm11 = 4): disp = 8 -> target 0x1004 + 4 + 8.
         let img = build_arm32(&[0, 0, 0, 0], &[(0x284, vec![0x00, 0xF0, 0x04, 0xF8])]);
-        let d = DisassemblerElfAArch32::parse(&img).unwrap();
+        let d = UnverifiedElfAArch32::parse(&img).unwrap();
         let hdr = d.base().exec_headers()[0];
         assert!(is_exec_section_thumb2(d.base().image(), &hdr));
         assert_eq!(d.rel32_locations(4), &[0x284]);
@@ -623,9 +625,9 @@ mod tests {
     #[test]
     fn aarch64_parse() {
         let img = build_aarch64();
-        let mut d = DisassemblerElfAArch64::parse(&img).unwrap();
+        let mut d = UnverifiedElfAArch64::parse(&img).unwrap();
         assert_eq!(d.exe_type(), ExecutableType::ElfAArch64);
-        assert!(DisassemblerElfAArch32::parse(&img).is_none());
+        assert!(UnverifiedElfAArch32::parse(&img).is_none());
         let tags: Vec<_> = d.reference_groups().iter().map(|g| (g.width, g.type_tag.value(), g.pool_tag.value())).collect();
         assert_eq!(tags, vec![(8, 0, 0), (8, 1, 1), (4, 2, 2), (4, 3, 2), (4, 4, 2)]);
         let n = d.size() as u32;
@@ -652,8 +654,8 @@ mod tests {
     fn no_panic_on_damage() {
         for img in [build_aarch64(), build_arm32(&[0x00, 0x00, 0xA0, 0xE1], &[(0x284, vec![1, 0, 0, 0xEB])])] {
             for n in 0..img.len() {
-                let _ = DisassemblerElfAArch32::parse(&img[..n]);
-                let _ = DisassemblerElfAArch64::parse(&img[..n]);
+                let _ = UnverifiedElfAArch32::parse(&img[..n]);
+                let _ = UnverifiedElfAArch64::parse(&img[..n]);
             }
             let mut x = 11u32;
             for _ in 0..4000 {
@@ -661,13 +663,13 @@ mod tests {
                 let mut m = img.clone();
                 let pos = (x >> 8) as usize % m.len();
                 m[pos] ^= (x >> 3) as u8 | 1;
-                if let Some(mut d) = DisassemblerElfAArch64::parse(&m) {
+                if let Some(mut d) = UnverifiedElfAArch64::parse(&m) {
                     let n = d.size() as u32;
                     for t in 0..6 {
                         let _ = d.try_read_references(TypeTag(t), 0, n);
                     }
                 }
-                if let Some(mut d) = DisassemblerElfAArch32::parse(&m) {
+                if let Some(mut d) = UnverifiedElfAArch32::parse(&m) {
                     let n = d.size() as u32;
                     for t in 0..8 {
                         let _ = d.try_read_references(TypeTag(t), 0, n);

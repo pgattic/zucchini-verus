@@ -202,7 +202,7 @@ half of this contract is no longer an assumption: `Disassembler::Win32X86 / Win3
 Verus-verified `zucchini_verified::pe::win32::DisassemblerWin32`, proven total (no panic, no overflow,
 in-bounds, terminating) for every input. Only determinism (true by construction) and the 64-bit platform
 assumption (`global size_of usize == 8`, enforced at compile time by a `const` assertion) remain trusted for
-PE elements. ELF and NoOp are unchanged (ELF still needs the no-panic assumption).
+PE elements. **Update (Phase 7, `docs/PHASE7.md`)**: the same now holds for all four ELF kinds (x86, x64, AArch32, AArch64); the no-panic assumption remains only for the glue listed in the Phase 7 final trust statement.
 
 #### Modelling decisions
 

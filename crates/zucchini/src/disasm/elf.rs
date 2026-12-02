@@ -692,34 +692,44 @@ impl<T: ElfIntelTraits> DisassemblerElfIntel<T> {
     }
 }
 
-pub type DisassemblerElfX86 = DisassemblerElfIntel<Elf32IntelTraits>;
-pub type DisassemblerElfX64 = DisassemblerElfIntel<Elf64IntelTraits>;
+#[doc(hidden)]
+pub type UnverifiedElfX86 = DisassemblerElfIntel<Elf32IntelTraits>;
+#[doc(hidden)]
+pub type UnverifiedElfX64 = DisassemblerElfIntel<Elf64IntelTraits>;
 
-/// The ELF half of `MakeDisassemblerWithoutFallback` (x86, x64, AArch32,
+/// Entirely unverified ELF detection (differential reference; `elf_verified::detect_elf` is the
+/// one in use). The ELF half of `MakeDisassemblerWithoutFallback` (x86, x64, AArch32,
 /// AArch64, in this order): the type and `size()` of the first
 /// disassembler that passes `QuickDetect`, parses and has size >=
 /// `min_program_size`.
-pub fn detect_elf(image: &[u8], min_program_size: usize) -> Option<(ExecutableType, usize)> {
+#[doc(hidden)]
+pub fn detect_elf_unverified(image: &[u8], min_program_size: usize) -> Option<(ExecutableType, usize)> {
     if quick_detect_elf::<Elf32IntelTraits>(image)
-        && let Some(d) = DisassemblerElfX86::parse(image)
+        && let Some(d) = UnverifiedElfX86::parse(image)
         && d.size() >= min_program_size
     {
         return Some((ExecutableType::ElfX86, d.size()));
     }
     if quick_detect_elf::<Elf64IntelTraits>(image)
-        && let Some(d) = DisassemblerElfX64::parse(image)
+        && let Some(d) = UnverifiedElfX64::parse(image)
         && d.size() >= min_program_size
     {
         return Some((ExecutableType::ElfX64, d.size()));
     }
-    if super::elf::quick_detect_elf::<super::elf_arm::ElfAArch32Traits>(image)
-        && let Some(d) = super::elf_arm::DisassemblerElfAArch32::parse(image)
+    detect_elf_arm_unverified(image, min_program_size)
+}
+
+/// The AArch32 / AArch64 part of `detect_elf` (unverified until stage 7c).
+#[doc(hidden)]
+pub fn detect_elf_arm_unverified(image: &[u8], min_program_size: usize) -> Option<(ExecutableType, usize)> {
+    if quick_detect_elf::<super::elf_arm::ElfAArch32Traits>(image)
+        && let Some(d) = super::elf_arm::UnverifiedElfAArch32::parse(image)
         && d.size() >= min_program_size
     {
         return Some((ExecutableType::ElfAArch32, d.size()));
     }
-    if super::elf::quick_detect_elf::<super::elf_arm::ElfAArch64Traits>(image)
-        && let Some(d) = super::elf_arm::DisassemblerElfAArch64::parse(image)
+    if quick_detect_elf::<super::elf_arm::ElfAArch64Traits>(image)
+        && let Some(d) = super::elf_arm::UnverifiedElfAArch64::parse(image)
         && d.size() >= min_program_size
     {
         return Some((ExecutableType::ElfAArch64, d.size()));
@@ -896,11 +906,11 @@ mod tests {
     fn parse_x64() {
         let img = build_x64();
         assert!(quick_detect_elf::<Elf64IntelTraits>(&img));
-        let mut d = DisassemblerElfX64::parse(&img).unwrap();
+        let mut d = UnverifiedElfX64::parse(&img).unwrap();
         // 0x300 + 24 is the end of the last data-carrying section.
         assert_eq!(d.size(), 0x318);
         assert_eq!(d.exe_type(), ExecutableType::ElfX64);
-        assert!(DisassemblerElfX86::parse(&img).is_none());
+        assert!(UnverifiedElfX86::parse(&img).is_none());
         assert_eq!(d.base().abs32_locations(), &[0x2C0]);
         assert_eq!(d.rel32_locations(), &[0x285]);
         let g = d.reference_groups();
@@ -925,7 +935,7 @@ mod tests {
         assert_eq!(&copy[0x300..0x308], &0x2008u64.to_le_bytes());
         // Truncations, bit flips never panic.
         for n in 0..img.len() {
-            let _ = DisassemblerElfX64::parse(&img[..n]);
+            let _ = UnverifiedElfX64::parse(&img[..n]);
         }
         let mut x = 7u32;
         for _ in 0..3000 {
@@ -933,7 +943,7 @@ mod tests {
             let mut m = img.clone();
             let pos = (x >> 8) as usize % m.len();
             m[pos] ^= (x >> 3) as u8 | 1;
-            if let Some(mut d) = DisassemblerElfX64::parse(&m) {
+            if let Some(mut d) = UnverifiedElfX64::parse(&m) {
                 let n = d.size() as u32;
                 for t in 0..3 {
                     let _ = d.try_read_references(TypeTag(t), 0, n);
@@ -945,8 +955,8 @@ mod tests {
     #[test]
     fn detect_and_make() {
         let img = build_x64();
-        assert_eq!(detect_elf(&img, 16), Some((ExecutableType::ElfX64, 0x318)));
-        assert_eq!(detect_elf(&img, 0x319), None);
+        assert_eq!(detect_elf_unverified(&img, 16), Some((ExecutableType::ElfX64, 0x318)));
+        assert_eq!(detect_elf_unverified(&img, 0x319), None);
         assert!(Disassembler::make(&img, ExecutableType::ElfX64).is_some());
         assert!(Disassembler::make(&img, ExecutableType::ElfX86).is_none());
     }

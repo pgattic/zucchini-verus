@@ -224,7 +224,7 @@ for a PE element is the same base as for the rest of the verified crate (Verus/Z
 (a) determinism of the disassembler, which holds by construction (safe Rust, `#![forbid(unsafe_code)]` in the
 adapter paths, no globals, no `HashMap`, no I/O or time), and (b) the 64-bit platform assumption above.
 Which references are found remains untrusted (it is not specified), exactly as in Phase 5; fidelity to C++ is
-established by the differential tests and the oracle, not by proof. ELF disassemblers are still trusted for
-no-panic (they are unverified).
+established by the differential tests and the oracle, not by proof. (Superseded by Phase 7: the ELF disassemblers are
+verified too, see `docs/PHASE7.md`, final trust statement.)
 
-Not done: no functional specification of PE semantics; ELF disassemblers are not verified.
+Not done: no functional specification of PE semantics (ELF was verified in Phase 7).

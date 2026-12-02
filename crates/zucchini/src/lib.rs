@@ -24,10 +24,11 @@ pub use status::{Error, Status};
 
 /// Applies the serialized `patch` to `old`, returning the new image, through the
 /// formally verified applier for every patch; see `apply`.
-/// Patch parse failures are reported as `PatchReadError`.
+/// Patch parse failures are reported as `PatchReadError`. The patch bytes go
+/// straight to the verified parser; the unverified `EnsemblePatchReader` is not
+/// run on this path.
 pub fn apply(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
-    let reader = patch::reader::EnsemblePatchReader::new(patch)?;
-    apply_buffer(old, &reader)
+    apply::apply_verified(old, patch)
 }
 
 /// Generates a serialized raw (no disassembler) patch from `old` to `new`.
