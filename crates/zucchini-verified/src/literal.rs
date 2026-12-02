@@ -20,6 +20,8 @@ use crate::buffer_source::{le_u16, le_u32};
 use crate::crc32::crc32_spec;
 #[cfg(verus_keep_ghost)]
 use crate::patch_spec::*;
+#[cfg(verus_keep_ghost)]
+use crate::refs_spec::apply_refs_spec;
 
 verus! {
 
@@ -170,18 +172,64 @@ pub open spec fn lit_header_gen(ol: u32, oc: u32, nl: u32, nc: u32) -> SPatchHea
     }
 }
 
-proof fn lemma_parse_element(old_len: u32, new_len: u32, new: Seq<u8>)
+/// The literal element has no equivalences, so it validates and has no pools.
+proof fn lemma_lit_validate(old_len: u32, new_len: u32, new: Seq<u8>)
     requires
         0 < old_len,
         0 < new_len,
         new.len() == new_len,
     ensures
-        p_element(lit_element(old_len, new_len, new)) == Some(
-            (lit_selement(old_len, new_len, new), Seq::<u8>::empty()),
+        validate_spec(
+            lit_selement(old_len, new_len, new).em,
+            Seq::empty(),
+            Seq::empty(),
+            Seq::empty(),
+            new.len() as int,
+        ),
+        p_pools(Seq::empty(), 0, Seq::empty()) == Some(
+            (Seq::<(u8, Seq<u8>)>::empty(), Seq::<u8>::empty()),
         ),
 {
-    reveal(p_element);
     let e: Seq<u8> = Seq::empty();
+    let em = lit_selement(old_len, new_len, new).em;
+    let eqs = equivalences_spec(e, e, e);
+    assert(eqs =~= Seq::<Equivalence>::empty());
+    assert(sum_len(eqs, 0) == 0);
+    assert(eqs_ok(eqs, old_len as int, new_len as int));
+    assert(validate_spec(em, e, e, e, new.len() as int));
+    assert(p_pools(e, 0, Seq::empty()) == Some((Seq::<(u8, Seq<u8>)>::empty(), e)));
+}
+
+/// The 22-byte element header of the literal patch parses.
+proof fn lemma_lit_header(old_len: u32, new_len: u32, new: Seq<u8>)
+    requires
+        0 < old_len,
+        0 < new_len,
+    ensures
+        p_element_header(lit_element(old_len, new_len, new)) == Some(
+            (
+                SElementHeader {
+                    old_offset: 0,
+                    old_length: old_len,
+                    new_offset: 0,
+                    new_length: new_len,
+                    exe_type: 0x704F_6F4Eu32,
+                    version: 1u16,
+                },
+                lit_tail(new),
+            ),
+        ),
+        check_element_match(
+            SElementHeader {
+                old_offset: 0,
+                old_length: old_len,
+                new_offset: 0,
+                new_length: new_len,
+                exe_type: 0x704F_6F4Eu32,
+                version: 1u16,
+            },
+        ) == Some(lit_selement(old_len, new_len, new).em),
+{
     let t = lit_tail(new);
     lemma_p_u32(0u32, le32(old_len) + (le32(0u32) + (le32(new_len) + (le32(0x704F_6F4Eu32) + (le16(
         1u16,
@@ -203,7 +251,33 @@ proof fn lemma_parse_element(old_len: u32, new_len: u32, new: Seq<u8>)
     assert(exe_known(0x704F_6F4Eu32));
     let em = lit_selement(old_len, new_len, new).em;
     assert(check_element_match(h) == Some(em));
-    // Buffers.
+}
+
+/// The seven buffers of the literal element parse in turn.
+proof fn lemma_lit_buffers(new: Seq<u8>)
+    requires
+        new.len() <= 0xFFFF_FFFF,
+    ensures
+        ({
+            let e: Seq<u8> = Seq::empty();
+            let t7 = le32(0u32);
+            let t6 = buf(e) + t7;
+            let t5 = buf(e) + t6;
+            let t4 = buf(e) + t5;
+            let t3 = buf(new) + t4;
+            let t2 = buf(e) + t3;
+            let t1 = buf(e) + t2;
+            &&& lit_tail(new) == buf(e) + t1
+            &&& p_buffer(buf(e) + t1) == Some((e, t1))
+            &&& p_buffer(buf(e) + t2) == Some((e, t2))
+            &&& p_buffer(buf(e) + t3) == Some((e, t3))
+            &&& p_buffer(buf(new) + t4) == Some((new, t4))
+            &&& p_buffer(buf(e) + t5) == Some((e, t5))
+            &&& p_buffer(buf(e) + t6) == Some((e, t6))
+            &&& p_buffer(buf(e) + t7) == Some((e, t7))
+        }),
+{
+    let e: Seq<u8> = Seq::empty();
     let t7 = le32(0u32);
     let t6 = buf(e) + t7;
     let t5 = buf(e) + t6;
@@ -211,7 +285,7 @@ proof fn lemma_parse_element(old_len: u32, new_len: u32, new: Seq<u8>)
     let t3 = buf(new) + t4;
     let t2 = buf(e) + t3;
     let t1 = buf(e) + t2;
-    assert(t == buf(e) + t1);
+    assert(lit_tail(new) == buf(e) + t1);
     lemma_p_buffer(e, t1);
     lemma_p_buffer(e, t2);
     lemma_p_buffer(e, t3);
@@ -219,30 +293,38 @@ proof fn lemma_parse_element(old_len: u32, new_len: u32, new: Seq<u8>)
     lemma_p_buffer(e, t5);
     lemma_p_buffer(e, t6);
     lemma_p_buffer(e, t7);
-    lemma_p_u32(0u32, e);
-    let eqs = equivalences_spec(e, e, e);
-    assert(eqs =~= Seq::<Equivalence>::empty());
-    assert(sum_len(eqs, 0) == 0);
-    assert(eqs_ok(eqs, old_len as int, new_len as int));
-    assert(validate_spec(em, e, e, e, new.len() as int));
-    assert(p_pools(e, 0, Seq::empty()) == Some((Seq::<(u8, Seq<u8>)>::empty(), e)));
 }
 
-proof fn lemma_parse_gen(ol: u32, oc: u32, nl: u32, nc: u32, new: Seq<u8>)
+proof fn lemma_parse_element(old_len: u32, new_len: u32, new: Seq<u8>)
     requires
-        0 < ol,
-        0 < nl,
-        new.len() == nl,
+        0 < old_len,
+        0 < new_len,
+        new.len() == new_len,
     ensures
-        parse_spec(lit_gen(ol, oc, nl, nc, new)) == Some(
-            SPatch {
-                header: lit_header_gen(ol, oc, nl, nc),
-                elements: seq![lit_selement(ol, nl, new)],
-            },
+        p_element(lit_element(old_len, new_len, new)) == Some(
+            (lit_selement(old_len, new_len, new), Seq::<u8>::empty()),
         ),
 {
+    reveal(p_element);
+    let e: Seq<u8> = Seq::empty();
+    let t = lit_tail(new);
+    lemma_lit_header(old_len, new_len, new);
+    lemma_lit_buffers(new);
+    lemma_p_u32(0u32, e);
+    lemma_lit_validate(old_len, new_len, new);
+}
+
+/// The 24-byte patch header and the element count of the literal patch parse.
+#[verifier::spinoff_prover]
+proof fn lemma_lit_pheader(ol: u32, oc: u32, nl: u32, nc: u32, new: Seq<u8>)
+    ensures
+        p_header(lit_gen(ol, oc, nl, nc, new)) == Some(
+            (lit_header_gen(ol, oc, nl, nc), le32(1u32) + lit_element(ol, nl, new)),
+        ),
+        p_u32(le32(1u32) + lit_element(ol, nl, new)) == Some((1u32, lit_element(ol, nl, new))),
+{
+    reveal(lit_gen);
     let el = lit_element(ol, nl, new);
-    lemma_parse_element(ol, nl, new);
     let r7 = le32(1u32) + el;
     let r6 = le32(nc) + r7;
     let r5 = le32(nl) + r6;
@@ -260,6 +342,23 @@ proof fn lemma_parse_gen(ol: u32, oc: u32, nl: u32, nc: u32, new: Seq<u8>)
     lemma_p_u32(1u32, el);
     let h = lit_header_gen(ol, oc, nl, nc);
     assert(p_header(lit_gen(ol, oc, nl, nc, new)) == Some((h, r7)));
+}
+
+/// The element loop of the literal patch accepts its one element.
+proof fn lemma_lit_elements(ol: u32, nl: u32, new: Seq<u8>, h: SPatchHeader)
+    requires
+        0 < ol,
+        0 < nl,
+        new.len() == nl,
+        h.old_size == ol,
+        h.new_size == nl,
+    ensures
+        p_elements(lit_element(ol, nl, new), 1, h, 0u32, Seq::empty()) == Some(
+            (seq![lit_selement(ol, nl, new)], nl, Seq::<u8>::empty()),
+        ),
+{
+    let el = lit_element(ol, nl, new);
+    lemma_parse_element(ol, nl, new);
     let se = lit_selement(ol, nl, new);
     assert(fits_in(0u32, ol, ol));
     assert(fits_in(0u32, nl, nl));
@@ -269,7 +368,31 @@ proof fn lemma_parse_gen(ol: u32, oc: u32, nl: u32, nc: u32, new: Seq<u8>)
     assert(p_elements(Seq::<u8>::empty(), 0, h, nl, elems) == Some(
         (elems, nl, Seq::<u8>::empty()),
     ));
-    assert(p_elements(el, 1, h, 0u32, Seq::empty()) == Some((elems, nl, Seq::<u8>::empty())));
+}
+
+#[verifier::spinoff_prover]
+proof fn lemma_parse_gen(ol: u32, oc: u32, nl: u32, nc: u32, new: Seq<u8>)
+    requires
+        0 < ol,
+        0 < nl,
+        new.len() == nl,
+    ensures
+        parse_spec(lit_gen(ol, oc, nl, nc, new)) == Some(
+            SPatch {
+                header: lit_header_gen(ol, oc, nl, nc),
+                elements: seq![lit_selement(ol, nl, new)],
+            },
+        ),
+{
+    lemma_parse_element(ol, nl, new);
+    lemma_lit_pheader(ol, oc, nl, nc, new);
+    let h = lit_header_gen(ol, oc, nl, nc);
+    lemma_lit_elements(ol, nl, new, h);
+    assert(h.magic == MAGIC && h.major_version == MAJOR_VERSION);
+    assert(h.new_size == nl);
+    assert(1u32 as nat == 1nat);
+    assert(p_u32(le32(1u32) + lit_element(ol, nl, new)) == Some((1u32, lit_element(ol, nl, new))));
+    assert(parse_spec(lit_gen(ol, oc, nl, nc, new)) == Some(SPatch { header: h, elements: seq![lit_selement(ol, nl, new)] }));
 }
 
 // ---------------------------------------------------------------------------
@@ -277,6 +400,7 @@ proof fn lemma_parse_gen(ol: u32, oc: u32, nl: u32, nc: u32, new: Seq<u8>)
 // ---------------------------------------------------------------------------
 
 /// T4 for the spec: the serialized literal patch applies to exactly `new`.
+#[verifier::spinoff_prover]
 pub proof fn lemma_apply_literal(old: Seq<u8>, new: Seq<u8>)
     requires
         0 < old.len() <= 0xFFFF_FFFF,
@@ -302,7 +426,7 @@ pub proof fn lemma_apply_literal(old: Seq<u8>, new: Seq<u8>)
     assert(st0.out + new =~= new);
     assert(apply_copy_spec(region, se, nl as nat) == Some(new));
     assert(apply_raw_delta_spec(new, se) == Some(new));
-    assert(apply_refs_spec(se));
+    assert(apply_refs_spec(region, new, se) == Some(new));
     assert(apply_element_spec(region, se, nl as nat) == Some(new));
     assert(apply_elements(old, seq![se], 0) == Some(Seq::<u8>::empty()));
     assert(Seq::<u8>::empty() + new =~= new);
@@ -392,6 +516,7 @@ pub fn literal_patch(old: &[u8], new: &[u8]) -> (r: Vec<u8>)
         assert(buf(nw) =~= le32(nl) + nw);
         assert(lit_tail(nw) =~= b1);
         assert(lit_element(ol, nl, nw) =~= h1);
+        reveal(lit_gen);
         assert(whole =~= le32(0x6363_755Au32) + g1);
     }
     let mut v: Vec<u8> = Vec::new();

@@ -13,6 +13,10 @@ verus! {
 use crate::apply_spec::*;
 pub use crate::apply_spec::Status;
 use crate::crc32::calculate_crc32;
+use crate::disasm_model::Disasm;
+use crate::refs::apply_refs_dis_exec;
+#[cfg(verus_keep_ghost)]
+use crate::refs_spec::apply_refs_spec;
 #[cfg(verus_keep_ghost)]
 use crate::crc32::crc32_spec;
 use crate::patch::{parse_patch, ElementReader};
@@ -331,17 +335,24 @@ pub fn apply_raw_delta(er: &ElementReader<'_>, img: &mut Vec<u8>) -> (ok: bool)
 // ---------------------------------------------------------------------------
 // Element and whole patch
 // ---------------------------------------------------------------------------
-
-/// `apply_refs_spec`.
-pub fn apply_refs(er: &ElementReader<'_>) -> (r: bool)
+/// `ApplyReferencesCorrection` (`apply_refs_spec`): `NoOp` is native (only the
+/// reference-delta stream must be empty); every other type goes through the
+/// trusted disassembler `D`.
+pub fn apply_refs<D: Disasm>(old_region: &[u8], img: &mut Vec<u8>, er: &ElementReader<'_>) -> (ok: bool)
     ensures
-        r == apply_refs_spec(er@),
+        match apply_refs_spec(old_region@, old(img)@, er@) {
+            Some(v) => ok && final(img)@ == v,
+            None => !ok,
+        },
 {
-    er.em.exe_type == 0x704F_6F4Eu32 && er.reference_delta_source().done()
+    if er.em.exe_type == 0x704F_6F4Eu32 {
+        return er.reference_delta_source().done();
+    }
+    apply_refs_dis_exec::<D>(old_region, img, er)
 }
 
 /// `ApplyElement`.
-pub fn apply_element(old_region: &[u8], er: &ElementReader<'_>) -> (r: Option<Vec<u8>>)
+pub fn apply_element<D: Disasm>(old_region: &[u8], er: &ElementReader<'_>) -> (r: Option<Vec<u8>>)
     ensures
         match apply_element_spec(old_region@, er@, er.em.new_length as nat) {
             Some(v) => r is Some && r->0@ == v,
@@ -355,7 +366,7 @@ pub fn apply_element(old_region: &[u8], er: &ElementReader<'_>) -> (r: Option<Ve
     if !apply_raw_delta(er, &mut img) {
         return None;
     }
-    if !apply_refs(er) {
+    if !apply_refs::<D>(old_region, &mut img, er) {
         return None;
     }
     Some(img)
@@ -380,7 +391,7 @@ proof fn lemma_apply_elements_none(old: Seq<u8>, els: Seq<SElement>, k: nat, m: 
 /// T1 (total, no panic/overflow, terminating) is the fact that this function
 /// verifies; T3 is the first `ensures` (value and status agree with
 /// `apply_spec`); T2 is the second.
-pub fn apply_verified(old: &[u8], patch: &[u8]) -> (r: Result<Vec<u8>, Status>)
+pub fn apply_verified<D: Disasm>(old: &[u8], patch: &[u8]) -> (r: Result<Vec<u8>, Status>)
     ensures
         match apply_spec(old@, patch@) {
             Ok(v) => r is Ok && r->Ok_0@ == v,
@@ -433,7 +444,7 @@ pub fn apply_verified(old: &[u8], patch: &[u8]) -> (r: Result<Vec<u8>, Status>)
             return Err(Status::Fatal);
         }
         let region = slice_subrange(old, a as usize, b as usize);
-        let v = match apply_element(region, er) {
+        let v = match apply_element::<D>(region, er) {
             Some(v) => v,
             None => {
                 proof {
@@ -462,6 +473,27 @@ mod tests {
     use zucchini::patch::header::RawDeltaUnit;
     use zucchini::patch::writer::*;
     use zucchini::types::{Element, ElementMatch, Equivalence, ExecutableType};
+
+    /// A disassembler that never parses: only `NoOp` patches succeed.
+    struct NoDisasm;
+    impl Disasm for NoDisasm {
+        fn make(_: u32, _: &[u8]) -> Option<(Self, usize)> {
+            None
+        }
+        fn groups(&self) -> Vec<crate::disasm_model::RefTraits> {
+            Vec::new()
+        }
+        fn read(&mut self, _: u8, _: u32, _: u32) -> Option<Vec<crate::disasm_model::Reference>> {
+            None
+        }
+        fn write(&mut self, _: u8, _: &mut [u8], _: &[crate::disasm_model::Reference]) -> bool {
+            false
+        }
+    }
+
+    fn apply_verified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Status> {
+        super::apply_verified::<NoDisasm>(old, patch)
+    }
 
     fn matched(old_len: usize, new_len: usize, t: ExecutableType) -> ElementMatch {
         ElementMatch {

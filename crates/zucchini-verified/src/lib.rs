@@ -6,11 +6,17 @@
 
 pub mod buffer_source;
 pub mod crc32;
+pub mod sort;
+pub mod offset_mapper;
+pub mod target_pool;
+pub mod disasm_model;
 pub mod varint;
 pub mod patch_spec;
 pub mod patch;
 pub mod patch_streams;
 pub mod apply_spec;
+pub mod refs_spec;
+pub mod refs;
 pub mod apply;
 pub mod apply_guards;
 pub mod literal;

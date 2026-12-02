@@ -4,6 +4,7 @@
 use vstd::prelude::*;
 
 use crate::apply::apply_verified;
+use crate::disasm_model::Disasm;
 use crate::literal::literal_patch;
 #[cfg(verus_keep_ghost)]
 use crate::apply_spec::{apply_spec, Status};
@@ -44,14 +45,14 @@ pub fn bytes_equal(a: &[u8], b: &[u8]) -> (r: bool)
 /// reproduces `new` from `old`, otherwise the literal fallback patch. Either
 /// way the result applies to exactly `new` (theorem T4). The candidate is
 /// untrusted: nothing is assumed about it.
-pub fn certify(old: &[u8], new: &[u8], candidate: Vec<u8>) -> (r: Vec<u8>)
+pub fn certify<D: Disasm>(old: &[u8], new: &[u8], candidate: Vec<u8>) -> (r: Vec<u8>)
     requires
         0 < old@.len() <= 0xFFFF_FFFF,
         0 < new@.len() <= 0xFFFF_FFFF,
     ensures
         apply_spec(old@, r@) == Ok::<Seq<u8>, Status>(new@),
 {
-    match apply_verified(old, &candidate) {
+    match apply_verified::<D>(old, &candidate) {
         Ok(v) => {
             if bytes_equal(&v, new) {
                 candidate

@@ -5,3 +5,7 @@ resolver = "3"
 # Randomized differential tests run suffix-array generation on up to 256 KiB inputs.
 [profile.dev.package.zucchini]
 opt-level = 3
+
+# The verified sorts are exercised on 1e6 elements in tests/phase5a.rs.
+[profile.dev.package.zucchini-verified]
+opt-level = 3

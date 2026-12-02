@@ -13,22 +13,32 @@ Phase 0:
 - Disassemblers: x86/x64 Windows PE (Phase 3) and ELF x86/x64/AArch32/AArch64 (Phase 4) are ported; DEX and ZTF are not, so
   files containing only those are patched as raw data. ELF default gen is byte-identical to C++ on the real-binary fixtures for all four architectures, including ARM reference mixers (see `docs/PHASE4.md`).
 - Non-raw `-gen` (`zucchini::generate_patch`) runs the C++ default pipeline (element
-  detection, ensemble matching, reference-aware patches for PE images; byte-identical to
-  C++ on the PE testdata). Its result is checked with the (unverified) Rust apply and
-  falls back to the certified raw patch if the round trip fails. `-gen -raw` always
-  produces the certified raw patch.
+  detection, ensemble matching, reference-aware patches for PE and ELF images;
+  byte-identical to C++ on the PE and ELF fixtures). Its result is certified with the
+  verified apply (T4, below) and falls back to the literal patch if the candidate does
+  not reproduce the new file. `-gen -raw` produces the certified raw patch.
 - Like the C++ tool, a patch involving an empty old or new file is generated but
   cannot be parsed back (elements with zero length are rejected).
 
-Raw patch application (`zucchini::apply`, hence `zucchini -apply`, for patches whose
-elements are all `NoOp`) is formally verified with Verus: total with no panics or
+Patch application (`zucchini::apply`, hence `zucchini -apply`, for ALL patches including
+executable elements) is formally verified with Verus: total with no panics or
 overflow (T1), output has exactly the header's size and CRC (T2), and output and failure
-status equal the specification (T3). See [`docs/PHASE1.md`](docs/PHASE1.md).
+status equal the specification `apply_spec` (T3), which transliterates
+`ApplyReferencesCorrection`. See [`docs/PHASE1.md`](docs/PHASE1.md) and
+[`docs/PHASE5.md`](docs/PHASE5.md).
 
-Raw patch generation (`zucchini::generate_raw_patch`, hence `zucchini -gen`) is
-certified: for non-empty files, every patch it returns is proven to reproduce the new
-file exactly under the verified applier (T4), whatever the unverified generator did.
-See [`docs/PHASE2.md`](docs/PHASE2.md).
+Trust statement: the disassemblers (PE / ELF reference finding and writing) are NOT verified.
+They sit behind the trait `zucchini_verified::disasm_model::Disasm`, whose methods are
+specified against *uninterpreted* spec functions (`dm_parse`, `dm_groups`, `dm_read`,
+`dm_write`). The only thing trusted about a disassembler is that each method is a
+deterministic function of its arguments and of the (exe type, image) it was parsed from, and
+that it does not panic; nothing about which references it finds. Raw (`NoOp`) patches do not
+depend on any disassembler (their spec uses no uninterpreted function). Patch generation
+(`zucchini::generate_patch` / `generate_raw_patch`, hence `zucchini -gen`) is certified: for
+non-empty files, every patch it returns satisfies `apply_spec(old, patch) == Ok(new)` (T4),
+whatever the unverified generator did. Because `apply_spec` is a function of the same
+disassembler functions, a user applying the patch with the same (deterministic)
+disassembler code gets exactly `new`. See [`docs/PHASE2.md`](docs/PHASE2.md).
 
 See `docs/PORTING.md` for porting rules and C++ semantics that must be preserved.
 

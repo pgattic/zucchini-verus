@@ -1,7 +1,16 @@
 //! Phase 2 tests: `literal_patch` and `certify`.
 
-use zucchini_verified::apply::apply_verified;
-use zucchini_verified::certify::{bytes_equal, certify};
+use zucchini_verified::apply::Status;
+use zucchini::disasm::Disassembler;
+
+fn apply_verified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Status> {
+    zucchini_verified::apply::apply_verified::<Disassembler>(old, patch)
+}
+use zucchini_verified::certify::bytes_equal;
+
+fn certify(old: &[u8], new: &[u8], c: Vec<u8>) -> Vec<u8> {
+    zucchini_verified::certify::certify::<Disassembler>(old, new, c)
+}
 use zucchini_verified::literal::literal_patch;
 
 struct Rng(u64);

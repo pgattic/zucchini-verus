@@ -153,7 +153,7 @@ fn all_pairs(n_random: usize) -> Vec<(String, Vec<u8>, Vec<u8>)> {
 /// The verified apply must agree exactly with the unverified Rust apply (Ok bytes or status
 /// code); callers separately compare the unverified apply with C++.
 fn assert_verified_agrees(what: &str, old: &[u8], patch: &[u8], rust: &Result<Vec<u8>, zucchini::Error>) {
-    let v = zucchini_verified::apply::apply_verified(old, patch);
+    let v = zucchini_verified::apply::apply_verified::<zucchini::disasm::Disassembler>(old, patch);
     match (rust, &v) {
         (Ok(a), Ok(b)) => assert!(a == b, "{what}: verified apply output differs"),
         (Err(e), Err(s)) => assert_eq!(e.status.code(), s.code(), "{what}: verified status differs"),
@@ -174,7 +174,7 @@ fn rust_gen_cpp_apply() {
         let patch = zucchini::generate_raw_patch(&old, &new).unwrap();
         let out = cpp_apply(&old, &patch).unwrap_or_else(|rc| panic!("{name}: C++ apply failed with {rc}"));
         assert!(out == new, "{name}: C++ apply output differs from new");
-        let v = zucchini_verified::apply::apply_verified(&old, &patch);
+        let v = zucchini_verified::apply::apply_verified::<zucchini::disasm::Disassembler>(&old, &patch);
         assert!(v.as_ref() == Ok(&new), "{name}: verified apply differs from new / C++");
     }
 }
@@ -185,7 +185,7 @@ fn cpp_gen_rust_apply() {
         let patch = cpp_generate(&old, &new, true).unwrap_or_else(|rc| panic!("{name}: C++ gen failed {rc}"));
         let out = zucchini::apply(&old, &patch).unwrap_or_else(|e| panic!("{name}: Rust apply failed: {e}"));
         assert!(out == new, "{name}: Rust apply output differs from new");
-        let v = zucchini_verified::apply::apply_verified(&old, &patch);
+        let v = zucchini_verified::apply::apply_verified::<zucchini::disasm::Disassembler>(&old, &patch);
         assert!(v.as_ref() == Ok(&new), "{name}: verified apply differs from new / Rust");
     }
 }

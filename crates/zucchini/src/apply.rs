@@ -2,18 +2,15 @@
 //!
 //! Two implementations live here:
 //!
-//! - **Verified path** (`apply_buffer`, `zucchini::apply`): when every element
-//!   of the patch is `NoOp` (raw patches, which is everything the generator
-//!   emits until disassemblers are ported), application is delegated to
-//!   `zucchini_verified::apply::apply_verified`, which is formally verified
-//!   to be total (T1), to produce output of the header's size and CRC (T2) and
-//!   to equal `apply_spec` in bytes and status (T3); see `docs/PHASE1.md`.
-//!   Its `Status` maps to this crate's `Status` with the same numeric codes.
+//! - **Verified path** (`apply_buffer`, `zucchini::apply`): every patch is
+//!   delegated to `zucchini_verified::apply::apply_verified::<Disassembler>`,
+//!   which is formally verified to be total (T1), to produce output of the
+//!   header's size and CRC (T2) and to equal `apply_spec` in bytes and status
+//!   (T3). Executable elements go through the trusted `Disasm` boundary
+//!   (`impl Disasm for Disassembler` in `disasm/mod.rs`); see `docs/PHASE5.md`.
 //! - **Unverified path** (`apply_buffer_unchecked`, `apply_buffer_unverified`):
-//!   the straightforward port below. It is used only for patches containing
-//!   non-`NoOp` elements (needs the disassembler/reference-correction code,
-//!   which the verified crate does not model: it answers `Fatal`), and as the
-//!   reference implementation of the differential tests.
+//!   the straightforward port below, kept as the reference implementation of
+//!   the differential tests.
 
 use std::collections::BTreeMap;
 
@@ -213,30 +210,16 @@ pub fn apply_element(
     apply_references_correction(exe_type, old_image, patch_reader, new_image)
 }
 
-/// Applies a parsed patch to `old`, returning the new image. Uses the formally
-/// verified implementation when every element is `NoOp` (see the module docs).
+/// Applies a parsed patch to `old`, returning the new image, with the formally
+/// verified implementation for every patch (see the module docs).
 pub fn apply_buffer(old: &[u8], patch: &EnsemblePatchReader<'_>) -> Result<Vec<u8>, Error> {
-    if all_noop(patch) {
-        return apply_verified(old, patch.patch_bytes());
-    }
-    apply_buffer_unverified(old, patch)
-}
-
-fn all_noop(patch: &EnsemblePatchReader<'_>) -> bool {
-    let mut i = 0;
-    while i < patch.elements().len() {
-        if patch.elements()[i].element_match().exe_type() != ExecutableType::NoOp {
-            return false;
-        }
-        i += 1;
-    }
-    true
+    apply_verified(old, patch.patch_bytes())
 }
 
 /// Runs `zucchini_verified::apply::apply_verified` and maps its status.
 pub fn apply_verified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
     use zucchini_verified::apply::{apply_verified, Status as VStatus};
-    apply_verified(old, patch).map_err(|s| match s {
+    apply_verified::<Disassembler>(old, patch).map_err(|s| match s {
         VStatus::PatchReadError => Error::new(Status::PatchReadError, "Invalid patch."),
         VStatus::InvalidOldImage => Error::new(Status::InvalidOldImage, "Invalid old_image."),
         VStatus::InvalidNewImage => Error::new(Status::InvalidNewImage, "Invalid new_image."),
@@ -245,7 +228,7 @@ pub fn apply_verified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 /// The unverified port of `Apply` (including the final new-file check). Kept
-/// for non-`NoOp` elements and as the reference for differential tests.
+/// as the reference for differential tests.
 #[doc(hidden)]
 pub fn apply_buffer_unverified(old: &[u8], patch: &EnsemblePatchReader<'_>) -> Result<Vec<u8>, Error> {
     let new_image = apply_buffer_unchecked(old, patch)?;

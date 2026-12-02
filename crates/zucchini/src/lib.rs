@@ -22,8 +22,8 @@ pub use apply::apply_buffer;
 pub use r#gen::{generate_buffer, generate_buffer_raw};
 pub use status::{Error, Status};
 
-/// Applies the serialized `patch` to `old`, returning the new image. Raw (all-`NoOp`)
-/// patches go through the formally verified applier; see `apply`.
+/// Applies the serialized `patch` to `old`, returning the new image, through the
+/// formally verified applier for every patch; see `apply`.
 /// Patch parse failures are reported as `PatchReadError`.
 pub fn apply(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
     let reader = patch::reader::EnsemblePatchReader::new(patch)?;
@@ -46,7 +46,7 @@ pub fn generate_raw_patch(old: &[u8], new: &[u8]) -> Result<Vec<u8>, Error> {
         && u32::try_from(old.len()).is_ok()
         && u32::try_from(new.len()).is_ok();
     if certifiable {
-        Ok(zucchini_verified::certify::certify(old, new, candidate))
+        Ok(zucchini_verified::certify::certify::<disasm::Disassembler>(old, new, candidate))
     } else {
         Ok(candidate)
     }
@@ -71,20 +71,28 @@ pub fn apply_unverified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
 }
 
 /// Generates a serialized default (non-raw) patch from `old` to `new`: PE
-/// (Win32 x86/x64) images found in either file are patched with reference
-/// awareness, everything else as raw data, like stock Zucchini.
+/// (Win32 x86/x64) and ELF images found in either file are patched with
+/// reference awareness, everything else as raw data, like stock Zucchini.
 ///
-/// Safety net: the patch is run through [`apply`]; if that does not
-/// reproduce `new` exactly, the certified raw patch ([`generate_raw_patch`])
-/// is returned instead.
+/// Certified (theorem T4 over all patches, `docs/PHASE5.md`): when both files
+/// are non-empty and at most `u32::MAX` bytes, the returned patch satisfies
+/// `apply_spec(old, patch) == Ok(new)`. The generator's candidate is kept when
+/// the verified apply (with this crate's disassemblers) reproduces `new`;
+/// otherwise the literal patch is returned. Otherwise (empty or huge inputs)
+/// the uncertified generator output is returned, falling back to the raw patch
+/// if the candidate fails to generate.
 pub fn generate_patch(old: &[u8], new: &[u8]) -> Result<Vec<u8>, Error> {
-    if let Ok(patch) = generate_patch_unchecked(old, new)
-        && let Ok(result) = apply(old, &patch)
-        && result == new
-    {
-        return Ok(patch);
+    let certifiable = !old.is_empty()
+        && !new.is_empty()
+        && u32::try_from(old.len()).is_ok()
+        && u32::try_from(new.len()).is_ok();
+    match generate_patch_unchecked(old, new) {
+        Ok(candidate) if certifiable => Ok(zucchini_verified::certify::certify::<
+            disasm::Disassembler,
+        >(old, new, candidate)),
+        Ok(candidate) => Ok(candidate),
+        Err(_) => generate_raw_patch(old, new),
     }
-    generate_raw_patch(old, new)
 }
 
 /// [`generate_patch`] without the apply-and-compare safety net. Used by

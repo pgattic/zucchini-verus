@@ -24,6 +24,8 @@ use crate::apply_spec::*;
 use crate::crc32::crc32_spec;
 #[cfg(verus_keep_ghost)]
 use crate::patch_spec::*;
+#[cfg(verus_keep_ghost)]
+use crate::refs_spec::*;
 
 verus! {
 
@@ -156,6 +158,20 @@ pub open spec fn apply_raw_delta_ng(img: Seq<u8>, e: SElement) -> Option<Seq<u8>
     )
 }
 
+/// Guard-free `apply_refs_spec`: the same function without the
+/// `checked_cast` size guard of `apply_refs_dis`.
+pub open spec fn apply_refs_ng(old: Seq<u8>, img: Seq<u8>, e: SElement) -> Option<Seq<u8>> {
+    if e.em.exe_type == EXE_TYPE_NOOP {
+        if e.reference_delta.len() == 0 {
+            Some(img)
+        } else {
+            None
+        }
+    } else {
+        refs_core(old, img, e)
+    }
+}
+
 pub open spec fn apply_element_ng(old_region: Seq<u8>, e: SElement, new_len: nat) -> Option<
     Seq<u8>,
 > {
@@ -163,11 +179,7 @@ pub open spec fn apply_element_ng(old_region: Seq<u8>, e: SElement, new_len: nat
         None => None,
         Some(img) => match apply_raw_delta_ng(img, e) {
             None => None,
-            Some(img2) => if apply_refs_spec(e) {
-                Some(img2)
-            } else {
-                None
-            },
+            Some(img2) => apply_refs_ng(old_region, img2, e),
         },
     }
 }
@@ -672,6 +684,58 @@ proof fn lemma_chain_bounds(eqs: Seq<Equivalence>, p: int, ol: int, nl: int)
 // Element and whole patch
 // ---------------------------------------------------------------------------
 
+/// The copy step produces exactly `new_len` bytes.
+proof fn lemma_copy_len(old_region: Seq<u8>, e: SElement, new_len: nat)
+    ensures
+        apply_copy_spec(old_region, e, new_len) is Some ==> apply_copy_spec(
+            old_region,
+            e,
+            new_len,
+        )->0.len() == new_len,
+{
+    let eqs = equivalences_spec(e.src_skip, e.dst_skip, e.copy_count);
+    let eq_rest = equivalences_rest(e.src_skip, e.dst_skip, e.copy_count);
+    if let Some(st) = copy_rec(
+        old_region,
+        eqs,
+        CopySt { out: Seq::empty(), extra: e.extra_data },
+    ) {
+        if let Some(v) = copy_finish(st, eq_rest, new_len) {
+            let gap = new_len - st.out.len();
+            assert(extra_step(st.extra, gap as u32).0 is Some);
+            let chunk = extra_step(st.extra, gap as u32).0->0;
+            assert(chunk.len() == gap);
+        }
+    }
+}
+
+/// The raw-delta step keeps the image length.
+proof fn lemma_raw_loop_len(rst: SRawState, s: RawSt)
+    ensures
+        raw_loop(rst, s) is Some ==> raw_loop(rst, s)->0.len() == s.img.len(),
+    decreases rst.skip.len(),
+{
+    lemma_raw_step_shrinks(rst);
+    match raw_step(rst) {
+        (None, rst2) => {},
+        (Some(d), rst2) => {
+            if let Some(s2) = raw_one(s, d) {
+                lemma_raw_loop_len(rst2, s2);
+            }
+        },
+    }
+}
+
+/// `apply_refs_spec` equals its guard-free twin whenever both images fit `u32`.
+proof fn lemma_refs_guards(old: Seq<u8>, img: Seq<u8>, e: SElement)
+    requires
+        old.len() <= U32_MAX,
+        img.len() <= U32_MAX,
+    ensures
+        apply_refs_spec(old, img, e) == apply_refs_ng(old, img, e),
+{
+}
+
 pub proof fn lemma_apply_element_guards(old_region: Seq<u8>, e: SElement, new_len: nat)
     requires
         validate_spec(e.em, e.src_skip, e.dst_skip, e.copy_count, e.extra_data.len() as int),
@@ -683,6 +747,17 @@ pub proof fn lemma_apply_element_guards(old_region: Seq<u8>, e: SElement, new_le
     lemma_apply_copy_guards(old_region, e, new_len);
     if apply_copy_spec(old_region, e, new_len) is Some {
         lemma_apply_raw_delta_guards(apply_copy_spec(old_region, e, new_len)->0, e);
+    }
+    lemma_copy_len(old_region, e, new_len);
+    if let Some(img) = apply_copy_spec(old_region, e, new_len) {
+        let (cur0, st0) = eq_step(eq_init(e.src_skip, e.dst_skip, e.copy_count));
+        lemma_raw_loop_len(
+            raw_init(e.raw_delta_skip, e.raw_delta_diff),
+            RawSt { img, eqst: st0, cur: cur0, base: 0 },
+        );
+        if let Some(img2) = apply_raw_delta_spec(img, e) {
+            lemma_refs_guards(old_region, img2, e);
+        }
     }
 }
 

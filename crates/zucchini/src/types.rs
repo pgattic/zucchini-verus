@@ -34,12 +34,9 @@ impl PoolTag {
     }
 }
 
-/// A reference: a location in the image pointing to a target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Reference {
-    pub location: Offset,
-    pub target: Offset,
-}
+/// A reference: a location in the image pointing to a target. Defined in the
+/// verified crate (`disasm_model`) so the trusted disassembler boundary can use it.
+pub use zucchini_verified::disasm_model::Reference;
 
 /// A mapping of a region of "old" onto a region of "new".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

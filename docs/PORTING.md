@@ -11,7 +11,7 @@ decisions and the non-obvious C++ semantics that a faithful port must keep.
   `nix develop -c cargo clippy --all-targets`. Never use `nix build`.
 - New files must be `git add`ed (the flake only sees tracked files). Do not commit.
 - The only dependency of `crates/zucchini` is `zucchini-verified` (and transitively
-  `vstd`), used for the verified raw apply. No other external crates.
+  `vstd`), used for the verified apply and certified gen (Phase 5). No other external crates.
   Dev-dependencies are allowed only if clearly needed; prefer a tiny in-tree PRNG
   for randomized tests.
 - No `unsafe`. No panics on untrusted input (patch bytes, old/new images):
@@ -63,7 +63,7 @@ decisions and the non-obvious C++ semantics that a faithful port must keep.
 | `gen/equivalence_map.rs` | `EquivalenceMap` + similarity/extension fns in `equivalence_map.cc` |
 | `element_detection.rs` | `element_detection.{h,cc}` (WIN + ELF x86/x64/AArch32/AArch64; `ElementFinder`, `detect_element_from_disassembler`, `make_disassembler_*`) |
 | `gen/mod.rs` | `zucchini_gen.cc` (raw + executable paths incl. `ReferenceMixers` in `generate_raw_delta`, `generate_buffer_common`; no imposed matches) |
-| `lib.rs` | public API: `apply`, `generate_raw_patch` (certified), `generate_patch` (default gen + apply safety net, falls back to raw), `generate_patch_unchecked` |
+| `lib.rs` | public API: `apply` (verified apply, all patches), `generate_raw_patch` and `generate_patch` (both certified by `certify`), `generate_patch_unchecked`, `apply_unverified` (differential reference) |
 
 CLI crate `crates/zucchini-cli` (binary `zucchini`) mirrors `main_utils.cc`:
 `-gen <old> <new> <patch> [-raw]`, `-apply <old> <patch> <new>`, `-crc32 <file>`

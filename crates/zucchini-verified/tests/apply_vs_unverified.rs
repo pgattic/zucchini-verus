@@ -4,7 +4,12 @@
 
 use zucchini::crc32::calculate_crc32;
 use zucchini::patch::reader::EnsemblePatchReader;
-use zucchini_verified::apply::apply_verified;
+use zucchini_verified::apply::Status;
+use zucchini::disasm::Disassembler;
+
+fn apply_verified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Status> {
+    zucchini_verified::apply::apply_verified::<Disassembler>(old, patch)
+}
 
 struct Rng(u64);
 impl Rng {

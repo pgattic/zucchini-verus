@@ -5,7 +5,7 @@
 //! Structure (each function mirrors one C++ function):
 //! - `apply_copy_spec`   = `ApplyEquivalenceAndExtraData`
 //! - `apply_raw_delta_spec` = `ApplyRawDelta`
-//! - `apply_refs_spec`   = `ApplyReferencesCorrection` (NoOp elements only)
+//! - `apply_refs_spec`   = `ApplyReferencesCorrection` (`refs_spec.rs`)
 //! - `apply_element_spec` = `ApplyElement` (the three above in order)
 //! - `apply_spec`        = parse, `CheckOldFile`, all elements, `CheckNewFile`
 //!
@@ -19,6 +19,8 @@
 use vstd::prelude::*;
 
 use crate::patch_spec::{Equivalence, SEqState};
+#[cfg(verus_keep_ghost)]
+use crate::refs_spec::apply_refs_spec;
 
 #[cfg(verus_keep_ghost)]
 use crate::crc32::crc32_spec;
@@ -265,15 +267,7 @@ pub open spec fn apply_raw_delta_spec(img: Seq<u8>, e: SElement) -> Option<Seq<u
 // ApplyReferencesCorrection, element, whole patch
 // ---------------------------------------------------------------------------
 
-/// Phase 1 supports only NoOp elements, which have no reference groups: the
-/// C++ then only requires `ref_delta_source.Done()`; extra-target pools are
-/// never consulted. Every other exe type is unsupported (the unverified port
-/// fails with Fatal too).
-pub open spec fn apply_refs_spec(e: SElement) -> bool {
-    e.em.exe_type == EXE_TYPE_NOOP && e.reference_delta.len() == 0
-}
-
-/// `ApplyElement` ... copy + extra data, raw delta, references.
+/// `ApplyElement`: copy + extra data, raw delta, references.
 pub open spec fn apply_element_spec(old_region: Seq<u8>, e: SElement, new_len: nat) -> Option<
     Seq<u8>,
 > {
@@ -281,11 +275,7 @@ pub open spec fn apply_element_spec(old_region: Seq<u8>, e: SElement, new_len: n
         None => None,
         Some(img) => match apply_raw_delta_spec(img, e) {
             None => None,
-            Some(img2) => if apply_refs_spec(e) {
-                Some(img2)
-            } else {
-                None
-            },
+            Some(img2) => apply_refs_spec(old_region, img2, e),
         },
     }
 }

@@ -16,7 +16,7 @@ pub fn literal_patch(old: &[u8], new: &[u8]) -> (r: Vec<u8>)
         r@ == literal_bytes(old@, new@),
         apply_spec(old@, r@) == Ok::<Seq<u8>, Status>(new@),
 
-pub fn certify(old: &[u8], new: &[u8], candidate: Vec<u8>) -> (r: Vec<u8>)
+pub fn certify<D: Disasm>(old: &[u8], new: &[u8], candidate: Vec<u8>) -> (r: Vec<u8>)
     requires
         0 < old@.len() <= 0xFFFF_FFFF,
         0 < new@.len() <= 0xFFFF_FFFF,
@@ -100,3 +100,16 @@ to stock C++ output.
 Cost: one extra `apply_verified` (O(n)) per generated patch, plus a literal
 patch (O(n)) only when the candidate is rejected. A rejected candidate means a
 generator bug.
+
+## Update (Phase 5b): T4 over all patches
+
+`certify` is now generic over the trusted disassembler boundary,
+`certify::<D: Disasm>(old, new, candidate)` (statement above, `apply_spec` now covers
+reference correction, see `docs/PHASE5.md`). `literal_patch` still yields a `NoOp` patch, so
+`apply_spec(old, literal_bytes) == Ok(new)` does not depend on any disassembler function (the
+literal lemma goes through the native `NoOp` branch of `apply_refs_spec`). `generate_patch`
+(default pipeline, PE and ELF) calls `certify::<Disassembler>` instead of the old apply-and-compare
+safety net; `generate_raw_patch` is unchanged in meaning. In the proofs `lit_gen` is
+`#[verifier::opaque]` and the parse lemmas of `literal.rs` were split (`lemma_lit_header`,
+`lemma_lit_buffers`, `lemma_lit_validate`, `lemma_lit_pheader`, `lemma_lit_elements`) because
+the monolithic ones became unstable (rlimit) as the crate grew.
