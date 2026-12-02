@@ -29,7 +29,7 @@ impl<'a> Rel32ReaderX86<'a> {
         locations: &'a [Offset],
         translator: &'a AddressTranslator,
     ) -> Self {
-        let current = locations.partition_point(|&l| l < lo);
+        let current = super::std_partition_point(locations, |&l| l < lo);
         Rel32ReaderX86 { image, translator, hi, locations, current }
     }
 

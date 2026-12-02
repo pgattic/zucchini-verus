@@ -40,6 +40,15 @@ whatever the unverified generator did. Because `apply_spec` is a function of the
 disassembler functions, a user applying the patch with the same (deterministic)
 disassembler code gets exactly `new`. See [`docs/PHASE2.md`](docs/PHASE2.md).
 
+The Windows PE disassembler (`Px86` / `Px64`, Phase 6, [`docs/PHASE6.md`](docs/PHASE6.md)) is the exception:
+it is re-implemented in Verus (`crates/zucchini-verified/src/pe/`) and proven total (no panic, no overflow, all
+indexing in bounds, terminating) for every input; `Disassembler::Win32X86 / Win32X64` use it for apply and for
+gen. For PE elements only determinism and a platform assumption remain trusted: the verified crate declares
+`global size_of usize == 8` (a 64-bit target), which Verus does not check, so a `const` assertion makes 32-bit
+builds fail to compile. Which references the PE disassembler finds is not proven; it is checked by differential
+tests against the unverified port (kept only as a test reference) and against C++ (byte-identical default gen).
+The ELF disassemblers remain unverified and trusted not to panic.
+
 See `docs/PORTING.md` for porting rules and C++ semantics that must be preserved.
 
 ## Build and test

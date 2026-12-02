@@ -227,7 +227,7 @@ impl AddressTranslator {
 
     fn offset_to_unit(&self, offset: Offset) -> Option<&Unit> {
         // upper_bound on offset_begin, then step back one.
-        let idx = self.units_sorted_by_offset.partition_point(|u| u.offset_begin <= offset);
+        let idx = super::std_partition_point(&self.units_sorted_by_offset, |u| u.offset_begin <= offset);
         if idx == 0 {
             return None;
         }
@@ -236,7 +236,7 @@ impl AddressTranslator {
     }
 
     fn rva_to_unit(&self, rva: Rva) -> Option<&Unit> {
-        let idx = self.units_sorted_by_rva.partition_point(|u| u.rva_begin <= rva);
+        let idx = super::std_partition_point(&self.units_sorted_by_rva, |u| u.rva_begin <= rva);
         if idx == 0 {
             return None;
         }

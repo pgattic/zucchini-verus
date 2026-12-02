@@ -71,7 +71,8 @@ fn read_win32_header(image: &[u8]) -> Option<usize> {
 /// `DisassemblerWin32<...>::QuickDetect`: quick checks to determine whether
 /// `image` *may* point to the start of a PE executable. Identical for x86 and
 /// x64.
-pub fn quick_detect_win32(image: &[u8]) -> bool {
+#[doc(hidden)]
+pub fn quick_detect_win32_unverified(image: &[u8]) -> bool {
     read_win32_header(image).is_some()
 }
 
@@ -79,10 +80,11 @@ pub fn quick_detect_win32(image: &[u8]) -> bool {
 /// Win32 types: tries x86 then x64 (each guarded by `QuickDetect`), and returns
 /// the type and `size()` of the first disassembler that parses and whose size
 /// is at least `min_program_size` (`kMinProgramSize`).
-pub fn detect_win32(image: &[u8], min_program_size: usize) -> Option<(ExecutableType, usize)> {
+#[doc(hidden)]
+pub fn detect_win32_unverified(image: &[u8], min_program_size: usize) -> Option<(ExecutableType, usize)> {
     for exe_type in [ExecutableType::Win32X86, ExecutableType::Win32X64] {
-        if quick_detect_win32(image)
-            && let Some(d) = DisassemblerWin32::parse(image, exe_type)
+        if quick_detect_win32_unverified(image)
+            && let Some(d) = UnverifiedWin32::parse(image, exe_type)
             && d.size() >= min_program_size
         {
             return Some((exe_type, d.size()));
@@ -91,15 +93,26 @@ pub fn detect_win32(image: &[u8], min_program_size: usize) -> Option<(Executable
     None
 }
 
+/// The verified Win32 writer (`zucchini_verified::pe::win32::ReferenceWriter`).
+pub struct VerifiedWriter(pub zucchini_verified::pe::win32::ReferenceWriter);
+
+impl core::fmt::Debug for VerifiedWriter {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("VerifiedWriter")
+    }
+}
+
 /// A `ReferenceWriter` (stateful, like the C++ object). `put_next` reports
 /// `Err` where C++ would abort (out-of-bounds writes).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum ReferenceWriter {
     /// `EmptyReferenceWriter`.
     Empty,
     Reloc(RelocWriterWin32),
     Abs32(Abs32WriterWin32),
     Rel32(Rel32WriterX86),
+    /// Writer of the verified Win32 disassembler (the one used by `Disassembler`).
+    Win32(VerifiedWriter),
     /// ELF `RelocWriterElf`.
     ElfReloc(super::reloc_elf::RelocWriterElf),
     ArmA24(Rel32WriterArm<AddrTraitsA24>),
@@ -122,6 +135,7 @@ impl ReferenceWriter {
                 Ok(())
             }
             ReferenceWriter::Rel32(w) => w.put_next(image, r),
+            ReferenceWriter::Win32(w) => w.0.put_next(image, r).map_err(|_| fatal("verified win32 writer: fatal")),
             ReferenceWriter::ElfReloc(w) => w.put_next(image, r),
             ReferenceWriter::ArmA24(w) => w.put_next(image, r),
             ReferenceWriter::ArmT8(w) => w.put_next(image, r),
@@ -135,8 +149,11 @@ impl ReferenceWriter {
     }
 }
 
+/// The unverified port of `DisassemblerWin32`: kept only as the differential
+/// reference for the verified implementation (`zucchini_verified::pe::win32`).
+#[doc(hidden)]
 #[derive(Debug, Clone)]
-pub struct DisassemblerWin32 {
+pub struct UnverifiedWin32 {
     exe_type: ExecutableType,
     x64: bool,
     /// Image contents claimed by sections (C++ shrinks `image_`).
@@ -155,7 +172,7 @@ pub struct DisassemblerWin32 {
     has_parsed_rel32: bool,
 }
 
-impl DisassemblerWin32 {
+impl UnverifiedWin32 {
     /// `Disassembler::Make<DisassemblerWin32<...>>`: `None` if `image` is not a
     /// well-formed PE of `exe_type` (`Win32X86` or `Win32X64`).
     pub fn parse(image: &[u8], exe_type: ExecutableType) -> Option<Self> {
@@ -278,7 +295,7 @@ impl DisassemblerWin32 {
 
         // Keep only contents claimed by sections.
         let image = image[..offset_bound as usize].to_vec();
-        Some(DisassemblerWin32 {
+        Some(UnverifiedWin32 {
             exe_type,
             x64,
             image,
@@ -597,10 +614,10 @@ mod tests {
         let code = [0xE8, 0, 0, 0, 0, 0x90, 0x90, 0x90];
         let reloc = [0u8; 0];
         let img = build_pe(false, &code, &reloc);
-        assert!(quick_detect_win32(&img));
-        let mut d = DisassemblerWin32::parse(&img, ExecutableType::Win32X86).unwrap();
+        assert!(quick_detect_win32_unverified(&img));
+        let mut d = UnverifiedWin32::parse(&img, ExecutableType::Win32X86).unwrap();
         assert_eq!(d.size(), img.len());
-        assert!(DisassemblerWin32::parse(&img, ExecutableType::Win32X64).is_none());
+        assert!(UnverifiedWin32::parse(&img, ExecutableType::Win32X64).is_none());
         assert_eq!(d.rel32_locations(), &[0x201]);
         let refs = d.try_read_references(TypeTag(TYPE_REL32), 0, img.len() as u32).unwrap();
         assert_eq!(refs, vec![Reference { location: 0x201, target: 0x205 }]);
@@ -609,24 +626,24 @@ mod tests {
         let mut w = d.make_writer(TypeTag(TYPE_REL32));
         w.put_next(&mut copy, Reference { location: 0x201, target: 0x207 }).unwrap();
         assert_eq!(&copy[0x201..0x205], &[2, 0, 0, 0]);
-        assert_eq!(detect_win32(&img, 1), Some((ExecutableType::Win32X86, img.len())));
-        assert_eq!(detect_win32(&img, img.len() + 1), None);
+        assert_eq!(detect_win32_unverified(&img, 1), Some((ExecutableType::Win32X86, img.len())));
+        assert_eq!(detect_win32_unverified(&img, img.len() + 1), None);
     }
 
     #[test]
     fn parse_x64_and_reject_garbage() {
         let code = [0xFF, 0x15, 0, 0, 0, 0, 0x90, 0x90];
         let img = build_pe(true, &code, &[]);
-        let mut d = DisassemblerWin32::parse(&img, ExecutableType::Win32X64).unwrap();
+        let mut d = UnverifiedWin32::parse(&img, ExecutableType::Win32X64).unwrap();
         assert_eq!(d.rel32_locations(), &[0x202]);
-        assert!(DisassemblerWin32::parse(&img, ExecutableType::Win32X86).is_none());
+        assert!(UnverifiedWin32::parse(&img, ExecutableType::Win32X86).is_none());
         assert_eq!(d.num_equivalence_iterations(), 2);
         assert_eq!(d.reference_groups().len(), 3);
         assert_eq!(d.reference_groups()[1].width, 8);
         // Truncations never panic.
         for n in 0..img.len() {
-            let _ = DisassemblerWin32::parse(&img[..n], ExecutableType::Win32X64);
-            let _ = DisassemblerWin32::parse(&img[..n], ExecutableType::Win32X86);
+            let _ = UnverifiedWin32::parse(&img[..n], ExecutableType::Win32X64);
+            let _ = UnverifiedWin32::parse(&img[..n], ExecutableType::Win32X86);
         }
     }
 
@@ -638,7 +655,7 @@ mod tests {
         let reloc = [0x00, 0x10, 0x00, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x01, 0x30, 0x00, 0x00];
         let mut img = build_pe(false, &code, &reloc);
         // The abs32 location is at offset 0x201 (rva 0x1001).
-        let mut d = DisassemblerWin32::parse(&img, ExecutableType::Win32X86).unwrap();
+        let mut d = UnverifiedWin32::parse(&img, ExecutableType::Win32X86).unwrap();
         let relocs = d.try_read_references(TypeTag(TYPE_RELOC), 0, img.len() as u32).unwrap();
         assert_eq!(relocs, vec![Reference { location: 0x208 + 8, target: 0x201 }]);
         assert_eq!(d.abs32_locations(), &[0x201]);

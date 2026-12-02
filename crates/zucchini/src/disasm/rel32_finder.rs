@@ -24,7 +24,7 @@ impl<'a> Abs32GapFinder<'a> {
     /// image. `abs32_locations` must be sorted and non-overlapping.
     pub fn new(region: (usize, usize), abs32_locations: &'a [Offset], abs32_width: usize) -> Self {
         let begin_offset = region.0;
-        let abs32_cur = abs32_locations.partition_point(|&l| (l as usize) < begin_offset);
+        let abs32_cur = super::std_partition_point(abs32_locations, |&l| (l as usize) < begin_offset);
         let mut cur_lo = region.0;
         if abs32_cur > 0 {
             cur_lo = cur_lo.max(abs32_locations[abs32_cur - 1] as usize + abs32_width);

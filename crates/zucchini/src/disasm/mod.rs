@@ -16,6 +16,7 @@ pub mod reloc_win32;
 pub mod type_elf;
 pub mod type_win_pe;
 pub mod win32;
+pub mod win32_verified;
 
 use crate::status::Error;
 use crate::types::{ExecutableType, Offset, PoolTag, Reference, TypeTag};
@@ -24,7 +25,8 @@ pub use elf::{detect_elf, DisassemblerElfX64, DisassemblerElfX86};
 pub use elf_arm::{DisassemblerElfAArch32, DisassemblerElfAArch64};
 pub use rel32_utils_arm::ReferenceMixer;
 pub use noop::NoOpDisassembler;
-pub use win32::{detect_win32, quick_detect_win32, DisassemblerWin32, ReferenceWriter};
+pub use win32::ReferenceWriter;
+pub use win32_verified::{detect_win32, quick_detect_win32, DisassemblerWin32};
 
 /// Traits of a reference type (`ReferenceTypeTraits`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +37,7 @@ pub struct ReferenceTypeTraits {
 }
 
 /// An architecture-specific disassembler.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum Disassembler {
     NoOp(NoOpDisassembler),
     Win32X86(DisassemblerWin32),
@@ -230,5 +232,60 @@ mod tests {
         assert!(Disassembler::make(&[0; 4], ExecutableType::ElfX64).is_none());
         let d = Disassembler::make(&[0; 4], ExecutableType::NoOp).unwrap();
         assert_eq!(d.size(), 4);
+    }
+}
+
+/// libstdc++'s `std::lower_bound` / `std::upper_bound` loop (the `len`/`half`
+/// iteration of `bits/stl_algobase.h` / `bits/stl_algo.h`). `advance(e)` is
+/// `e < x` for `lower_bound` and `!(x < e)` (i.e. `e <= x`) for `upper_bound`.
+/// Unlike `slice::partition_point` this is exactly the C++ algorithm, so the
+/// result is identical to C++ even when `v` is not partitioned (unsorted data
+/// from a malformed file).
+#[inline]
+pub(crate) fn std_partition_point<T>(v: &[T], advance: impl Fn(&T) -> bool) -> usize {
+    let mut first = 0usize;
+    let mut len = v.len();
+    while len > 0 {
+        let half = len / 2;
+        let middle = first + half;
+        if advance(&v[middle]) {
+            first = middle + 1;
+            len = len - half - 1;
+        } else {
+            len = half;
+        }
+    }
+    first
+}
+
+#[cfg(test)]
+mod std_search_tests {
+    use super::std_partition_point;
+
+    /// Same trials and expected hash as `zucchini-verified/tests/pe_search.rs`
+    /// (produced with g++/libstdc++ `std::lower_bound` / `std::upper_bound`).
+    #[test]
+    fn matches_libstdcxx_on_unsorted_input() {
+        let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for _ in 0..50000 {
+            let n = (next() % 40) as usize;
+            let v: Vec<u32> = (0..n).map(|_| (next() % 12) as u32).collect();
+            let x = (next() % 13) as u32;
+            for r in [
+                std_partition_point(&v, |&e| e < x),
+                std_partition_point(&v, |&e| e <= x),
+            ] {
+                h ^= r as u64;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        assert_eq!(format!("{h:016x}"), "697ab1c1d03cdacf");
     }
 }

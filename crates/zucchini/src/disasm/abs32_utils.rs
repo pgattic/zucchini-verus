@@ -144,7 +144,7 @@ impl<'a> Abs32RvaExtractorWin32<'a> {
         }
         let width = addr.width();
         let find_and_check = |offset: Offset| -> Result<usize, Error> {
-            let it = locations.partition_point(|&l| l < offset);
+            let it = super::std_partition_point(locations, |&l| l < offset);
             if it == 0 || offset.wrapping_sub(locations[it - 1]) >= width {
                 Ok(it)
             } else {

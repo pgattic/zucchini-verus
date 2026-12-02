@@ -88,7 +88,7 @@ impl<'a> RelocRvaReaderWin32<'a> {
             return Ok(r);
         }
         // Find the block that contains |lo|.
-        let idx = reloc_block_offsets.partition_point(|&o| (o as usize) <= lo);
+        let idx = super::std_partition_point(reloc_block_offsets, |&o| (o as usize) <= lo);
         if idx == 0 {
             return Err(fatal("reloc reader: no block before lo"));
         }
@@ -207,7 +207,7 @@ impl RelocWriterWin32 {
     /// C++ aborts (CHECK / out-of-bounds) where this returns `Err`; an invalid
     /// RVA is logged and skipped (`Ok`).
     pub fn put_next(&mut self, image: &mut [u8], r: Reference) -> Result<(), Error> {
-        let idx = self.reloc_block_offsets.partition_point(|&o| o <= r.location);
+        let idx = super::std_partition_point(&self.reloc_block_offsets, |&o| o <= r.location);
         if idx == 0 {
             return Err(fatal("reloc writer: location before first block"));
         }

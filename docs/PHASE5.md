@@ -197,6 +197,13 @@ state) and never panics". In particular the `Disassembler` enum's `try_read_refe
 must not consult anything but those inputs. (The writer's "snapshot" is the image the object
 was parsed from, i.e. `self.img()`; the current image is the explicit `cur`.)
 
+**Update (Phase 6, `docs/PHASE6.md`)**: for the PE types `Win32X86` / `Win32X64` the "does not panic"
+half of this contract is no longer an assumption: `Disassembler::Win32X86 / Win32X64` are backed by the
+Verus-verified `zucchini_verified::pe::win32::DisassemblerWin32`, proven total (no panic, no overflow,
+in-bounds, terminating) for every input. Only determinism (true by construction) and the 64-bit platform
+assumption (`global size_of usize == 8`, enforced at compile time by a `const` assertion) remain trusted for
+PE elements. ELF and NoOp are unchanged (ELF still needs the no-panic assumption).
+
 #### Modelling decisions
 
 - NoOp is native: `apply_refs_spec` returns `Some(img)` iff the reference-delta buffer is empty;

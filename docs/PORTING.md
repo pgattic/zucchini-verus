@@ -48,7 +48,8 @@ decisions and the non-obvious C++ semantics that a faithful port must keep.
 | `disasm/arm_utils.rs` (+ `arm_utils/tests.rs`) | `arm_utils.{h,cc}` (AArch32 A24/T8/T11/T20/T24, AArch64 Immd14/19/26, `ArmAddrTraits`) |
 | `disasm/rel32_utils_arm.rs` | `rel32_utils.{h,cc}` ARM parts (`Rel32ReaderArm`, `Rel32WriterArm`, `arm_copy_disp`, `Rel32MixerArm`, `ReferenceMixer`) |
 | `disasm/rel32_utils.rs` | `rel32_utils.{h,cc}` (x86 parts) |
-| `disasm/win32.rs` | `disassembler_win32.{h,cc}` (x86 + x64) |
+| `disasm/win32.rs` | `disassembler_win32.{h,cc}` (x86 + x64): `UnverifiedWin32`, differential reference only (Phase 6) |
+| `disasm/win32_verified.rs` | adapter over `zucchini_verified::pe::win32` (the Verus-verified Win32 disassembler used by `Disassembler::Win32X86/X64`) |
 | `disasm/type_elf.rs` | `type_elf.h` (constants, Elf32/Elf64 header readers into normalized structs) |
 | `disasm/reloc_elf.rs` | `reloc_elf.{h,cc}` (`SectionDimensionsElf`, `RelocReaderElf`, `RelocWriterElf`) |
 | `disasm/elf.rs` | `disassembler_elf.{h,cc}`: `DisassemblerElf<T: ElfTraits>` base with the `ElfArch` hook trait (`parse_exec_section`, `post_process_rel32`), `DisassemblerElfIntel` (ElfX86 / ElfX64) |
