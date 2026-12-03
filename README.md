@@ -76,16 +76,30 @@ The toolchain comes from the Nix flake; run everything through the dev shell:
 
 ## CLI
 
-    zucchini -gen <old_file> <new_file> <patch_file> [-raw] [-keep]
+    zucchini -gen <old_file> <new_file> <patch_file> [-raw] [-keep] [-start-scan-at=#] [-impose=#+#=#+#,#+#=#+#,...]
     zucchini -apply <old_file> <patch_file> <new_file> [-keep]
     zucchini -verify <patch_file>
+    zucchini -read <exe> [-dump]
+    zucchini -detect <archive_file> [-start-scan-at=#]
+    zucchini -match <old_file> <new_file> [-start-scan-at=#] [-impose=#+#=#+#,#+#=#+#,...]
     zucchini -crc32 <file>
+    zucchini -suffix-array <file>
 
-Exactly one command switch is required. `-keep` is accepted and ignored;
-`-impose` and `-start-scan-at` are not supported yet. The exit code is the
-Zucchini status code (0 on success, 1 invalid parameters, 2 file read error,
-3 file write error, 4 patch read error, 6 invalid old image, 7 invalid new image,
-10 fatal). Failed `-apply` does not leave a partial output file.
+Exactly one command switch is required; usage text, argument counts and exit codes follow `main_utils.cc`.
+`-impose=<old_off>+<old_size>=<new_off>+<new_size>,...` imposes element matches (invalid specs fall back to a raw
+patch, as in C++); `-start-scan-at=<n>` starts element detection at offset n (ignored with `-raw`/`-impose`).
+`-read` prints per-reference-type statistics (`-dump`: every location/target pair), `-detect` the regions and types
+of the executables found in a file, `-match` the element matches (with the heuristic matcher's diagnostics, or the
+`-impose=` string that reproduces them), `-suffix-array` only builds the suffix array (a benchmark). Their output
+text matches the C++ tools. `CRC32:` is printed with uppercase hex digits.
+
+`-keep` behaves as in C++ for `-gen` and `-apply`: the output file is created (truncated) before the inputs are read
+and removed again if the command fails after the output was mapped, unless `-keep` is given (then a failed `-apply`
+leaves a zero-filled file of the patch's new size). Failures before that point (unreadable or empty input, malformed
+patch, generation failure) leave the empty output file behind, as C++ does. Empty files cannot be mapped by C++ and are
+read errors here too. The exit code is the Zucchini status code (0 on success, 1 invalid parameters, 2 file read error,
+3 file write error, 4 patch read error, 5 patch write error, 6 invalid old image, 7 invalid new image, 10 fatal); a failure other than
+invalid parameters also prints `Failed with code N` on stderr. Details: `docs/PHASE9.md`.
 
 
 ## Differential testing

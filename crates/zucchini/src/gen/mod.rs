@@ -8,6 +8,7 @@ pub mod ensemble_matcher;
 pub mod equivalence_map;
 pub mod heuristic_ensemble_matcher;
 pub mod image_index;
+pub mod imposed_ensemble_matcher;
 pub mod reference_set;
 pub mod std_sort;
 pub mod suffix_array;
@@ -32,6 +33,7 @@ use encoded_view::EncodedView;
 use ensemble_matcher::EnsembleMatcher;
 use equivalence_map::EquivalenceMap;
 use heuristic_ensemble_matcher::HeuristicEnsembleMatcher;
+use imposed_ensemble_matcher::ImposedEnsembleMatcher;
 use reference_set::ReferenceSet;
 use targets_affinity::TargetsAffinity;
 use image_index::ImageIndex;
@@ -566,7 +568,35 @@ pub fn generate_buffer_common<M: EnsembleMatcher>(
 /// Generates the default (non-raw) patch from `old` to `new`: ensemble
 /// matching of detected executables plus raw patching of the rest.
 pub fn generate_buffer(old: &[u8], new: &[u8]) -> Result<EnsemblePatchWriter, Error> {
-    generate_buffer_common(old, new, HeuristicEnsembleMatcher::new(0, detect_element_from_disassembler))
+    generate_buffer_with(old, new, false, "", 0)
+}
+
+/// `GenerateBuffer` with `GenerateOptions`: non-empty `imposed_matches` take
+/// precedence (and make `start_scan_at` meaningless), then `is_raw`; otherwise
+/// the heuristic matcher scans for elements from `start_scan_at`.
+pub fn generate_buffer_with(
+    old: &[u8],
+    new: &[u8],
+    is_raw: bool,
+    imposed_matches: &str,
+    start_scan_at: Offset,
+) -> Result<EnsemblePatchWriter, Error> {
+    if !imposed_matches.is_empty() {
+        return generate_buffer_common(
+            old,
+            new,
+            ImposedEnsembleMatcher::new(imposed_matches, detect_element_from_disassembler),
+        );
+    }
+    if is_raw {
+        return generate_buffer_raw(old, new);
+    }
+    generate_buffer_common(old, new, HeuristicEnsembleMatcher::new(start_scan_at, detect_element_from_disassembler))
+}
+
+/// `GenerateBufferImposed`.
+pub fn generate_buffer_imposed(old: &[u8], new: &[u8], imposed_matches: &str) -> Result<EnsemblePatchWriter, Error> {
+    generate_buffer_with(old, new, false, imposed_matches, 0)
 }
 
 #[cfg(test)]

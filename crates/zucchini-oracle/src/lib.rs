@@ -69,7 +69,28 @@ pub fn last_error() -> String {
 /// Generates a patch with the C++ implementation. `raw` selects `-raw` mode. Err holds the
 /// C API result code (Zucchini status or 100+ API code).
 pub fn cpp_generate(old: &[u8], new: &[u8], raw: bool) -> Result<Vec<u8>, i32> {
-    let options = GenerateOptions { start_scan_at: 0, raw: raw as c_int, imposed_matches: std::ptr::null() };
+    cpp_generate_with(old, new, raw, None, 0)
+}
+
+/// [`cpp_generate`] with `zucc_generate_options::start_scan_at` and `imposed_matches`
+/// (`-start-scan-at`, `-impose`). A spec containing a NUL byte cannot be passed (`Err(-2)`).
+pub fn cpp_generate_with(
+    old: &[u8],
+    new: &[u8],
+    raw: bool,
+    imposed_matches: Option<&str>,
+    start_scan_at: u32,
+) -> Result<Vec<u8>, i32> {
+    let imposed = match imposed_matches.map(std::ffi::CString::new) {
+        Some(Ok(c)) => Some(c),
+        Some(Err(_)) => return Err(-2),
+        None => None,
+    };
+    let options = GenerateOptions {
+        start_scan_at,
+        raw: raw as c_int,
+        imposed_matches: imposed.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+    };
     let mut patch: *mut ZuccPatch = std::ptr::null_mut();
     // SAFETY: pointers/lengths come from valid slices; options outlives the call.
     let rc = unsafe { zucc_generate(old.as_ptr(), old.len(), new.as_ptr(), new.len(), &options, &mut patch) };

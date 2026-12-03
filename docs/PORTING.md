@@ -65,12 +65,15 @@ decisions and the non-obvious C++ semantics that a faithful port must keep.
 | `gen/ensemble_matcher.rs`, `gen/heuristic_ensemble_matcher.rs` | `ensemble_matcher.*`, `heuristic_ensemble_matcher.*` (detector passed as `Fn(&[u8]) -> Option<Element>`; `ElementFinder` lives in `element_detection.rs`) |
 | `gen/equivalence_map.rs` | `EquivalenceMap` + similarity/extension fns in `equivalence_map.cc` |
 | `element_detection.rs` | `element_detection.{h,cc}` (WIN + ELF x86/x64/AArch32/AArch64; `ElementFinder`, `detect_element_from_disassembler`, `make_disassembler_*`) |
-| `gen/mod.rs` | `zucchini_gen.cc` (raw + executable paths incl. `ReferenceMixers` in `generate_raw_delta`, `generate_buffer_common`; no imposed matches) |
-| `lib.rs` | public API: `apply` (verified apply, all patches), `generate_raw_patch` and `generate_patch` (both certified by `certify`), `generate_patch_unchecked`, `apply_unverified` (differential reference) |
+| `gen/mod.rs` | `zucchini_gen.cc` (raw + executable paths incl. `ReferenceMixers` in `generate_raw_delta`, `generate_buffer_common`; `generate_buffer_with` = `GenerateBuffer(options)`, `generate_buffer_imposed`) |
+| `gen/imposed_ensemble_matcher.rs` | `imposed_ensemble_matcher.{h,cc}` (`ImposedMatchParser`, `ImposedEnsembleMatcher`; detector passed as `Fn(&[u8]) -> Option<Element>`) |
+| `lib.rs` | public API: `apply` (verified apply, all patches), `generate_raw_patch` and `generate_patch` (both certified by `certify`), `generate_patch_with(GenerateOptions { raw, imposed_matches, start_scan_at })` (certified), `generate_patch_unchecked`, `apply_unverified` (differential reference) |
 
 CLI crate `crates/zucchini-cli` (binary `zucchini`) mirrors `main_utils.cc`:
-`-gen <old> <new> <patch> [-raw]`, `-apply <old> <patch> <new>`, `-crc32 <file>`
-(prints `CRC32: xxxxxxxx`, 8 lowercase hex digits).
+`-gen <old> <new> <patch> [-raw] [-keep] [-start-scan-at=#] [-impose=...]`, `-apply <old> <patch> <new> [-keep]`,
+`-verify`, `-read [-dump]`, `-detect`, `-match`, `-suffix-array`, `-crc32 <file>`
+(prints `CRC32: XXXXXXXX`, `AsHex<8>`: 8 uppercase hex digits). Tools and file API: `tools.rs` (`zucchini_tools.cc`),
+`integration.rs` (`zucchini_integration.cc`), `io_utils.rs` (`io_utils.h` formatting); see `docs/PHASE9.md`.
 
 ## Semantics that must match exactly
 

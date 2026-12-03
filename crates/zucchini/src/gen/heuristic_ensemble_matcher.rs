@@ -6,7 +6,8 @@
 //!   `DetectElementFromDisassembler`, so this module has no disassembler
 //!   dependency.
 //! - The optional verbose `std::ostream* out` (text grid / compare logging) is
-//!   dropped; it never affects the produced matches.
+//!   buffered into a `String` (`enable_verbose` / `take_log`); it never affects
+//!   the produced matches. The terse `LOG(INFO)` output is dropped.
 //! - Where C++ `CHECK`s (an embedded element too small for a histogram or not
 //!   inside the image), `run_match` returns `false` instead of aborting.
 //! - `ElementFinder` skips detector results that are empty or do not fit in
@@ -15,6 +16,7 @@
 use super::binary_data_histogram::{BinaryDataHistogram, OutlierDetector};
 use super::ensemble_matcher::{EnsembleMatcher, trim};
 use crate::element_detection::ElementFinder;
+use crate::io_utils::{as_hex8, cast_executable_type_to_string};
 use crate::types::{Element, ElementMatch, Offset};
 
 fn find_embedded_elements<F: Fn(&[u8]) -> Option<Element>>(
@@ -51,19 +53,99 @@ fn unsafe_difference(old_element: &Element, new_element: &Element) -> bool {
     true
 }
 
+fn fmt_element(e: &Element) -> String {
+    format!(
+        "({}, {} +{})",
+        cast_executable_type_to_string(e.exe_type),
+        as_hex8(e.offset as u64),
+        as_hex8(e.size as u64)
+    )
+}
+
+/// `MatchingInfoOutVerbose`: text written to the C++ `std::ostream* out`.
+#[derive(Default)]
+struct VerboseLog {
+    out: String,
+    /// Rows correspond to "new", columns to "old".
+    text_grid: Vec<Vec<u8>>,
+    best_dist: Vec<f64>,
+}
+
 /// Matches elements of the old and new images by histogram distance.
 pub struct HeuristicEnsembleMatcher<F: Fn(&[u8]) -> Option<Element>> {
     start_scan_at: Offset,
     detector: F,
     matches: Vec<ElementMatch>,
     num_identical: usize,
+    log: Option<VerboseLog>,
 }
 
 impl<F: Fn(&[u8]) -> Option<Element>> HeuristicEnsembleMatcher<F> {
     /// `detector` finds an element at the start of a buffer (C++
     /// `DetectElementFromDisassembler` in production).
     pub fn new(start_scan_at: Offset, detector: F) -> Self {
-        HeuristicEnsembleMatcher { start_scan_at, detector, matches: Vec::new(), num_identical: 0 }
+        HeuristicEnsembleMatcher {
+            start_scan_at,
+            detector,
+            matches: Vec::new(),
+            num_identical: 0,
+            log: None,
+        }
+    }
+
+    /// Records the verbose diagnostics C++ prints when the matcher is given an
+    /// `std::ostream* out` (as `MatchAll` does); retrieve them with `take_log`.
+    pub fn enable_verbose(&mut self) {
+        if self.log.is_none() {
+            self.log = Some(VerboseLog::default());
+        }
+    }
+
+    /// Returns and clears the verbose output recorded so far.
+    pub fn take_log(&mut self) -> String {
+        match self.log.as_mut() {
+            Some(l) => core::mem::take(&mut l.out),
+            None => String::new(),
+        }
+    }
+
+    fn log_line(&mut self, f: impl FnOnce() -> String) {
+        if let Some(l) = self.log.as_mut() {
+            l.out.push_str(&f());
+            l.out.push('\n');
+        }
+    }
+
+    fn grid_set(&mut self, iold: usize, inew: usize, ch: u8) {
+        if let Some(l) = self.log.as_mut()
+            && let Some(row) = l.text_grid.get_mut(inew)
+            && let Some(c) = row.get_mut(iold)
+        {
+            *c = ch;
+        }
+    }
+
+    fn output_text_grid(&mut self) {
+        let Some(l) = self.log.as_mut() else { return };
+        for (inew, line) in l.text_grid.iter().enumerate() {
+            l.out.push_str("  ");
+            for &ch in line {
+                let mark = ch == b'I' || ch == b'M';
+                l.out.push(if mark { '(' } else { ' ' });
+                l.out.push(char::from(ch));
+                l.out.push(if mark { ')' } else { ' ' });
+            }
+            if l.best_dist[inew] >= 0.0 {
+                l.out.push_str(&format!("   {:.5}", l.best_dist[inew]));
+            }
+            l.out.push('\n');
+        }
+        if !l.text_grid.is_empty() {
+            l.out.push_str(
+                "  Legend: I = identical, M = matched, T = type mismatch, \
+                 U = unsafe distance, C = candidate, O = outlier, - = skipped.\n",
+            );
+        }
     }
 }
 
@@ -86,6 +168,16 @@ impl<F: Fn(&[u8]) -> Option<Element>> EnsembleMatcher for HeuristicEnsembleMatch
         else {
             return false;
         };
+
+        let num_old_elements = old_elements.len();
+        let num_new_elements = new_elements.len();
+        self.log_line(|| {
+            format!("Comparing old ({num_old_elements} elements) and new ({num_new_elements} elements)")
+        });
+        if let Some(l) = self.log.as_mut() {
+            l.text_grid = vec![vec![b'-'; num_old_elements]; num_new_elements];
+            l.best_dist = vec![-1.0; num_new_elements];
+        }
 
         struct Results {
             iold: usize,
@@ -122,12 +214,23 @@ impl<F: Fn(&[u8]) -> Option<Element>> EnsembleMatcher for HeuristicEnsembleMatch
 
             for (iold, cur_old) in old_elements.iter().enumerate() {
                 if cur_old.exe_type != cur_new.exe_type {
+                    self.grid_set(iold, inew, b'T');
                     continue;
                 }
                 if unsafe_difference(cur_old, cur_new) {
+                    self.grid_set(iold, inew, b'U');
                     continue;
                 }
                 let dist = old_his[iold].distance(&new_his);
+                self.grid_set(iold, inew, b'C');
+                self.log_line(|| {
+                    format!(
+                        "Compare old{} to new{} --> {:.5}",
+                        fmt_element(cur_old),
+                        fmt_element(cur_new),
+                        dist
+                    )
+                });
                 if best_dist > dist {
                     // Tie resolution: first-one, first-serve.
                     best_iold = iold;
@@ -145,12 +248,33 @@ impl<F: Fn(&[u8]) -> Option<Element>> EnsembleMatcher for HeuristicEnsembleMatch
             }
 
             if best_iold != num_old {
+                let best_old = old_elements[best_iold];
+                self.grid_set(best_iold, inew, if is_identical { b'I' } else { b'M' });
+                if let Some(l) = self.log.as_mut() {
+                    l.best_dist[inew] = best_dist;
+                }
                 if is_identical {
                     // Skip "new" if an identical match is found.
                     self.num_identical += 1;
                 } else {
                     results.push(Results { iold: best_iold, inew, dist: best_dist });
                 }
+                self.log_line(|| {
+                    if is_identical {
+                        format!(
+                            "Skipped old{} - identical to new{}",
+                            fmt_element(&best_old),
+                            fmt_element(cur_new)
+                        )
+                    } else {
+                        format!(
+                            "Matched old{} to new{} --> {:.5}",
+                            fmt_element(&best_old),
+                            fmt_element(cur_new),
+                            best_dist
+                        )
+                    }
+                });
             }
         }
 
@@ -162,8 +286,11 @@ impl<F: Fn(&[u8]) -> Option<Element>> EnsembleMatcher for HeuristicEnsembleMatch
                 }
             }
             detector.prepare();
+            let stats = detector.render_stats();
+            self.log_line(|| format!("Best dists: {stats}"));
             for r in &results {
                 if detector.decide_outlier(r.dist) > 0 {
+                    self.grid_set(r.iold, r.inew, b'O');
                     continue; // Outlier: dropped.
                 }
                 self.matches.push(ElementMatch {
@@ -171,6 +298,7 @@ impl<F: Fn(&[u8]) -> Option<Element>> EnsembleMatcher for HeuristicEnsembleMatch
                     new_element: new_elements[r.inew],
                 });
             }
+            self.output_text_grid();
         }
 
         trim(&mut self.matches);
