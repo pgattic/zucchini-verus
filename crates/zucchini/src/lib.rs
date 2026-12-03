@@ -47,7 +47,7 @@ pub fn generate_raw_patch(old: &[u8], new: &[u8]) -> Result<Vec<u8>, Error> {
         && u32::try_from(old.len()).is_ok()
         && u32::try_from(new.len()).is_ok();
     if certifiable {
-        Ok(zucchini_verified::certify::certify::<disasm::Disassembler>(old, new, candidate))
+        Ok(zucchini_verified::certify::certify_patch(old, new, candidate))
     } else {
         Ok(candidate)
     }
@@ -88,9 +88,7 @@ pub fn generate_patch(old: &[u8], new: &[u8]) -> Result<Vec<u8>, Error> {
         && u32::try_from(old.len()).is_ok()
         && u32::try_from(new.len()).is_ok();
     match generate_patch_unchecked(old, new) {
-        Ok(candidate) if certifiable => Ok(zucchini_verified::certify::certify::<
-            disasm::Disassembler,
-        >(old, new, candidate)),
+        Ok(candidate) if certifiable => Ok(zucchini_verified::certify::certify_patch(old, new, candidate)),
         Ok(candidate) => Ok(candidate),
         Err(_) => generate_raw_patch(old, new),
     }

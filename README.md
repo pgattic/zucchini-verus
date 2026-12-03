@@ -54,7 +54,14 @@ section / segment parsing, relocation sections, the `DisassemblerElf` base, `Dis
 readers, writers and the reference mixer) are proven total, `Disassembler::ElfX86 / ElfX64 / ElfAArch32 /
 ElfAArch64` use them for apply and gen, and the unverified ports are test references. After Phase 7 no supported
 element type (PE x86 / x64, ELF x86 / x64 / AArch32 / AArch64, NoOp) relies on an unverified disassembler for
-panic-freedom; the remaining trusted glue is listed in `docs/PHASE7.md` (final trust statement).
+panic-freedom; the Phase 7 audit of the remaining glue is in `docs/PHASE7.md`, closed by Phase 8 (below).
+
+Phase 8 ([`docs/PHASE8.md`](docs/PHASE8.md)) moves the last apply-side routing glue (exe-code dispatch, reference groups, reader and
+writer dispatch) into the verified crate (`dispatch.rs`, T1). The single remaining assumption about disassemblers is
+`crates/zucchini-verified/src/disasm_link.rs`: four one-line `external_body` methods asserting that the verified disassembler code is
+deterministic (`rg -n "assume|admit|external_body|no_decreases" crates/zucchini-verified/src` lists only that file). `zucchini::apply`
+and the certification in `generate_patch` call `zucchini_verified::apply::apply` / `certify::certify_patch`; the code left in
+`crates/zucchini` on the apply path only maps status codes.
 
 See `docs/PORTING.md` for porting rules and C++ semantics that must be preserved.
 

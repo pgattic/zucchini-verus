@@ -98,7 +98,10 @@ run against the verified apply)
 - `while` loops with explicit `invariant` and `decreases`; no iterator chains.
 - Prefer `Vec<u8>` + slices; no `HashMap`.
 - Every `external_body` or `assume` outside tests is a bug unless listed in the
-  trusted base; CI-style check: `rg -n "assume|external_body|admit" crates/zucchini-verified/src`.
+  trusted base; CI-style check: `rg -n "assume|admit|external_body|no_decreases" crates/zucchini-verified/src`.
+  Since Phase 8 this must list **only** `src/disasm_link.rs` (the four one-line
+  `external_body` methods of `impl Disasm for VerifiedDisassembler`, the assumption
+  that the verified disassembler code is deterministic; see `docs/PHASE8.md`).
 - Keep functions small; Verus verification time grows quickly with function
   size. Use `#[verifier::rlimit(..)]` only with a comment saying why.
 

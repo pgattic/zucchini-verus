@@ -465,6 +465,23 @@ pub fn apply_verified<D: Disasm>(old: &[u8], patch: &[u8]) -> (r: Result<Vec<u8>
     Ok(out)
 }
 
+/// Non-generic entry point: `apply_verified` with the verified dispatcher
+/// (`dispatch.rs`; the only assumption is `disasm_link.rs`).
+pub fn apply(old: &[u8], patch: &[u8]) -> (r: Result<Vec<u8>, Status>)
+    ensures
+        match apply_spec(old@, patch@) {
+            Ok(v) => r is Ok && r->Ok_0@ == v,
+            Err(s) => r is Err && r->Err_0 == s,
+        },
+        r is Ok ==> {
+            &&& parse_spec(patch@) is Some
+            &&& r->Ok_0@.len() == parse_spec(patch@)->0.header.new_size
+            &&& crc32_spec(r->Ok_0@) == parse_spec(patch@)->0.header.new_crc
+        },
+{
+    apply_verified::<crate::dispatch::VerifiedDisassembler>(old, patch)
+}
+
 } // verus!
 
 #[cfg(test)]

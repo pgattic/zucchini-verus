@@ -305,3 +305,12 @@ pre-parse in `lib.rs::apply`) was left as is; `zucchini::apply::apply_verified(o
 unverified `EnsemblePatchReader` no longer runs on untrusted patch bytes in the apply path, so
 audit item 1 above is closed. The verified parser decides `PatchReadError` (T3 covers it).
 `zucchini -verify` still uses the unverified reader for its diagnostic message.
+
+## Phase 8: audit items 2-4 closed
+
+The routing glue is now verified: `impl Disasm for Disassembler`, the `Disassembler` enum dispatch,
+`ExecutableType::from_u32`, the adapters `disasm/{win32_verified,elf_verified}.rs` and `ReferenceWriter` dispatch are no longer on the
+apply path (items 2, 3 and the `from_u32` part of 4 closed). `zucchini::apply` calls `zucchini_verified::apply::apply`, which uses
+`dispatch::VerifiedDisassembler`; the only assumption is `src/disasm_link.rs` (determinism of the verified code). The same holds for
+`certify` in gen (`certify_patch`). What remains in `crates/zucchini` on the apply path is the `Status` -> `Error` mapping and CLI / file
+I/O. See `docs/PHASE8.md`.

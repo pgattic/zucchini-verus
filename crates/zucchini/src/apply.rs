@@ -3,11 +3,11 @@
 //! Two implementations live here:
 //!
 //! - **Verified path** (`apply_buffer`, `zucchini::apply`): every patch is
-//!   delegated to `zucchini_verified::apply::apply_verified::<Disassembler>`,
+//!   delegated to `zucchini_verified::apply::apply` (`VerifiedDisassembler`),
 //!   which is formally verified to be total (T1), to produce output of the
 //!   header's size and CRC (T2) and to equal `apply_spec` in bytes and status
 //!   (T3). Executable elements go through the trusted `Disasm` boundary
-//!   (`impl Disasm for Disassembler` in `disasm/mod.rs`); see `docs/PHASE5.md`.
+//!   (`disasm_link.rs` in the verified crate); see `docs/PHASE8.md`.
 //! - **Unverified path** (`apply_buffer_unchecked`, `apply_buffer_unverified`):
 //!   the straightforward port below, kept as the reference implementation of
 //!   the differential tests.
@@ -218,8 +218,8 @@ pub fn apply_buffer(old: &[u8], patch: &EnsemblePatchReader<'_>) -> Result<Vec<u
 
 /// Runs `zucchini_verified::apply::apply_verified` and maps its status.
 pub fn apply_verified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
-    use zucchini_verified::apply::{apply_verified, Status as VStatus};
-    apply_verified::<Disassembler>(old, patch).map_err(|s| match s {
+    use zucchini_verified::apply::{apply, Status as VStatus};
+    apply(old, patch).map_err(|s| match s {
         VStatus::PatchReadError => Error::new(Status::PatchReadError, "Invalid patch."),
         VStatus::InvalidOldImage => Error::new(Status::InvalidOldImage, "Invalid old_image."),
         VStatus::InvalidNewImage => Error::new(Status::InvalidNewImage, "Invalid new_image."),

@@ -30,7 +30,7 @@ pub mod win32;
 verus! {
 
 // TRUSTED PLATFORM ASSUMPTION: a 64-bit target (`usize` is 8 bytes). The port and
-// C++ assume a 64-bit `size_t` for the offset arithmetic, and the proofs use it
+// C++ presume a 64-bit `size_t` for the offset arithmetic, and the proofs use it
 // (`u32 as usize` additions cannot overflow). rustc does not check this
 // declaration, so the `const _` assertion after this block makes a 32-bit build
 // fail at compile time. See `docs/PHASE6.md`.

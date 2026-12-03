@@ -24,3 +24,5 @@ pub mod apply;
 pub mod apply_guards;
 pub mod literal;
 pub mod certify;
+pub mod dispatch;
+pub mod disasm_link;

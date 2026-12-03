@@ -182,43 +182,6 @@ impl Disassembler {
 }
 
 
-/// The trusted disassembler boundary of the verified applier
-/// (`zucchini_verified::disasm_model`, see `docs/PHASE5.md`). Every method is a
-/// deterministic function of its arguments and of the `(exe type, image)` the
-/// disassembler was parsed from; none panics.
-impl zucchini_verified::disasm_model::Disasm for Disassembler {
-    fn make(exe: u32, img: &[u8]) -> Option<(Self, usize)> {
-        let d = Disassembler::make(img, ExecutableType::from_u32(exe))?;
-        let size = d.size();
-        Some((d, size))
-    }
-
-    fn groups(&self) -> Vec<zucchini_verified::disasm_model::RefTraits> {
-        self.reference_groups()
-            .iter()
-            .map(|g| zucchini_verified::disasm_model::RefTraits {
-                type_tag: g.type_tag.value(),
-                pool_tag: g.pool_tag.value(),
-            })
-            .collect()
-    }
-
-    fn read(&mut self, tag: u8, lo: u32, hi: u32) -> Option<Vec<Reference>> {
-        self.try_read_references(TypeTag(tag), lo, hi).ok()
-    }
-
-    fn write(&mut self, tag: u8, cur: &mut [u8], refs: &[Reference]) -> bool {
-        let mut w = self.make_writer(TypeTag(tag));
-        let mut i = 0;
-        while i < refs.len() {
-            if w.put_next(cur, refs[i]).is_err() {
-                return false;
-            }
-            i += 1;
-        }
-        true
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

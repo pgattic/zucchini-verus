@@ -44,7 +44,7 @@ pub fn bytes_equal(a: &[u8], b: &[u8]) -> (r: bool)
 /// Returns `candidate` if it provably (by running the verified applier)
 /// reproduces `new` from `old`, otherwise the literal fallback patch. Either
 /// way the result applies to exactly `new` (theorem T4). The candidate is
-/// untrusted: nothing is assumed about it.
+/// untrusted: nothing is relied on.
 pub fn certify<D: Disasm>(old: &[u8], new: &[u8], candidate: Vec<u8>) -> (r: Vec<u8>)
     requires
         0 < old@.len() <= 0xFFFF_FFFF,
@@ -62,6 +62,18 @@ pub fn certify<D: Disasm>(old: &[u8], new: &[u8], candidate: Vec<u8>) -> (r: Vec
         },
         Err(_) => literal_patch(old, new),
     }
+}
+
+/// Non-generic [`certify`] with the verified dispatcher (`dispatch.rs`; the
+/// only assumption is `disasm_link.rs`).
+pub fn certify_patch(old: &[u8], new: &[u8], candidate: Vec<u8>) -> (r: Vec<u8>)
+    requires
+        0 < old@.len() <= 0xFFFF_FFFF,
+        0 < new@.len() <= 0xFFFF_FFFF,
+    ensures
+        apply_spec(old@, r@) == Ok::<Seq<u8>, Status>(new@),
+{
+    certify::<crate::dispatch::VerifiedDisassembler>(old, new, candidate)
 }
 
 } // verus!
