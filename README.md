@@ -10,7 +10,7 @@ Phase 0:
 - Patch format 2.0 reader and writer (bit-exact with the C++ implementation).
 - `apply` (old file + patch -> new file) with CRC32 checks.
 - Raw patch generation (suffix-array based equivalence matching, no disassembly).
-- Disassemblers: x86/x64 Windows PE (Phase 3) and ELF x86/x64/AArch32/AArch64 (Phase 4) are ported; DEX and ZTF are not, so
+- Disassemblers: x86/x64 Windows PE (Phase 3) and ELF x86/x64/AArch32/AArch64 (Phase 4) are ported; DEX is ported (opt-in with `-dex`, Phase 10c; not yet verified) and ZTF is ported (opt-in with `-ztf`, Phase 10b; not yet verified), so
   files containing only those are patched as raw data. ELF default gen is byte-identical to C++ on the real-binary fixtures for all four architectures, including ARM reference mixers (see `docs/PHASE4.md`).
 - Non-raw `-gen` (`zucchini::generate_patch`) runs the C++ default pipeline (element
   detection, ensemble matching, reference-aware patches for PE and ELF images;
@@ -76,12 +76,12 @@ The toolchain comes from the Nix flake; run everything through the dev shell:
 
 ## CLI
 
-    zucchini -gen <old_file> <new_file> <patch_file> [-raw] [-keep] [-start-scan-at=#] [-impose=#+#=#+#,#+#=#+#,...]
+    zucchini -gen <old_file> <new_file> <patch_file> [-raw] [-keep] [-start-scan-at=#] [-impose=#+#=#+#,#+#=#+#,...]  [-dex] [-ztf] [-all-formats]
     zucchini -apply <old_file> <patch_file> <new_file> [-keep]
     zucchini -verify <patch_file>
-    zucchini -read <exe> [-dump]
-    zucchini -detect <archive_file> [-start-scan-at=#]
-    zucchini -match <old_file> <new_file> [-start-scan-at=#] [-impose=#+#=#+#,#+#=#+#,...]
+    zucchini -read <exe> [-dump] [-dex] [-ztf] [-all-formats]
+    zucchini -detect <archive_file> [-start-scan-at=#]  [-dex] [-ztf] [-all-formats]
+    zucchini -match <old_file> <new_file> [-start-scan-at=#] [-impose=#+#=#+#,#+#=#+#,...]  [-dex] [-ztf] [-all-formats]
     zucchini -crc32 <file>
     zucchini -suffix-array <file>
 
@@ -92,6 +92,11 @@ patch, as in C++); `-start-scan-at=<n>` starts element detection at offset n (ig
 of the executables found in a file, `-match` the element matches (with the heuristic matcher's diagnostics, or the
 `-impose=` string that reproduces them), `-suffix-array` only builds the suffix array (a benchmark). Their output
 text matches the C++ tools. `CRC32:` is printed with uppercase hex digits.
+
+`-dex`, `-ztf` and `-all-formats` are Rust-specific (C++ fixes the formats at compile time with `ENABLE_DEX` /
+`ENABLE_ZTF`): they enable detection of DEX / ZTF elements in `-gen`, `-read`, `-detect` and `-match`. The default
+(PE + ELF only) is what the stock build does. DEX is ported and wired (10c; `-dex` works: gen and unverified apply are byte-identical to C++, the verified apply/`apply` does not support DEX until 10d, so `-gen` with DEX elements falls back to the literal patch). ZTF is ported and wired (10b; `-ztf` works: gen and unverified apply are byte-identical to C++; same 10d caveat as DEX: the verified `apply` rejects ZTF patches and `generate_patch_with` falls back to the certified raw patch).
+Library: `zucchini::Formats { dex, ztf }`, `GenerateOptions::formats`.
 
 `-keep` behaves as in C++ for `-gen` and `-apply`: the output file is created (truncated) before the inputs are read
 and removed again if the command fails after the output was mapped, unless `-keep` is given (then a failed `-apply`
@@ -121,6 +126,14 @@ testdata, mutated PE variants and composite inputs: Rust default gen vs C++ defa
 (byte-identical), C++ and Rust apply of the Rust patch, and C++ default gen -> Rust apply.
 Phase 4a adds the same for real x86 / x86_64 ELF binaries (`ZUCCHINI_ELF_TESTDATA`, skipped when unset): default gen byte-identical on 46 pairs/mutants/composites, plus hostile ELF patches and old images.
 Phase 4c adds aarch64 / armv7l: default gen byte-identical on 54 more pairs/mutants/composites (incl. forced Thumb2 and ARM mode), plus hostile ARM patches and old images.
+
+Phase 10 adds `crates/zucchini-sys-all` + `crates/zucchini-oracle-all`: the same C++ built with DEX and ZTF
+enabled (a different package, `links` key and static library name, in separate test binaries because the C symbols
+are identical). The flake fetches the official `zucchini-sys-0.1.1.crate` (fixed-output, crates.io checksum) and exports
+its `chromium/` tree as `ZUCCHINI_SYS_ALL_CHROMIUM_DIR`; it also provides `ZUCCHINI_DEX_TESTDATA` (smali-assembled
+and real-world DEX files). See `docs/PHASE10.md`.
+
+    nix develop -c cargo test -p zucchini-oracle-all
 
 ## License
 

@@ -52,6 +52,74 @@
           { name = "armv7l/gnused"; path = lp.x86_64-linux.pkgsCross.armv7l-hf-multiplatform.gnused; }
           { name = "armv7l/gnugrep"; path = lp.x86_64-linux.pkgsCross.armv7l-hf-multiplatform.gnugrep; }
         ];
+
+        # Official zucchini-sys 0.1.1 crate, fetched as a fixed-output derivation. Its sha256 is
+        # the Cargo.lock checksum (the sha256 of the .crate file). We only need its bundled
+        # `chromium/` tree: crates/zucchini-sys-all builds it with all formats enabled.
+        zucchiniSysCrate = pkgs.fetchurl {
+          url = "https://static.crates.io/crates/zucchini-sys/zucchini-sys-0.1.1.crate";
+          sha256 = "26631e0772fe9c35214f2f2d6042c3f6d2644bdcba5e2e164024d58d1c3a636e";
+        };
+        zucchiniSysSrc = pkgs.runCommand "zucchini-sys-0.1.1-src" { } ''
+          mkdir $out
+          tar -xzf ${zucchiniSysCrate} -C $out
+        '';
+
+        # DEX fixtures (Phase 10). Assembled test sources and real-world APK classes.dex pairs.
+        # smali assembler: the one bundled in apktool (`apktool b` on a one-file project; the jar
+        # has no standalone smali CLI). Needs a JRE: apktool's wrapper provides it.
+        dexSmali = pkgs.runCommand "zucchini-dex-smali"
+          { nativeBuildInputs = [ pkgs.apktool pkgs.unzip ]; } ''
+          export HOME=$TMPDIR
+          mkdir -p $out
+          for f in ${./reference/chromium-zucchini/testdata}/*.smali; do
+            n=$(basename "$f" .smali)
+            p=$TMPDIR/proj-$n
+            mkdir -p "$p/smali"
+            cp "$f" "$p/smali/"
+            cat > "$p/apktool.yml" <<'YML'
+          version: 3.0.3
+          apkFileName: out.apk
+          isFrameworkApk: false
+          usesFramework:
+            ids:
+            - 1
+          sdkInfo:
+            minSdkVersion: 28
+            targetSdkVersion: 28
+          packageInfo:
+            forced-package-id: 127
+          versionInfo:
+            versionCode: 1
+            versionName: 1
+          doNotCompress:
+          - resources.arsc
+          YML
+            cat > "$p/AndroidManifest.xml" <<'XML'
+          <?xml version="1.0" encoding="utf-8" standalone="no"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="x.y"/>
+          XML
+            apktool b "$p" -o "$TMPDIR/$n.apk"
+            unzip -p "$TMPDIR/$n.apk" classes.dex > "$out/$n.dex"
+          done
+        '';
+        apkDex = { name, url, sha256 }: pkgs.runCommand "${name}-classes.dex" { nativeBuildInputs = [ pkgs.unzip ]; } ''
+          unzip -p ${pkgs.fetchurl { inherit url sha256; }} classes.dex > $out
+        '';
+        fdroid = id: code: sha256: {
+          name = "${id}_${toString code}";
+          url = "https://f-droid.org/repo/${id}_${toString code}.apk";
+          inherit sha256;
+        };
+        realDex = map (a: { name = "real/${a.name}.dex"; path = apkDex a; }) [
+          (fdroid "org.billthefarmer.diary" 1103 "2f0df91989e940795ed9f72eda1b2a678c06138566cc54dac18e7bcf7b26bd75")
+          (fdroid "org.billthefarmer.diary" 1104 "b0266ba50f25974569730a11256a0fd317175a21f2180f7c3e8f4be7fbb6be6b")
+          (fdroid "org.billthefarmer.diary" 1105 "979e8cd8702ab5c0440c2cd094de0d6bdf109632857002966e62af5e9add93ef")
+          (fdroid "de.markusfisch.android.binaryeye" 181 "fd1e1e5ab753063e0b7f44774cf2d6d3893980ddd9e5bebfecbacdbf669fc2ce")
+          (fdroid "de.markusfisch.android.binaryeye" 182 "6dd3737392fe2df47caa70a4df735fc7ea37c00e4fc328b7980aea428268cd3f")
+        ];
+        dexTestdata = pkgs.linkFarm "zucchini-dex-testdata"
+          ([ { name = "smali"; path = dexSmali; } ] ++ realDex);
       in
       {
         packages = {
@@ -78,6 +146,9 @@
           VERUS_Z3_PATH = "${pkgs.z3}/bin/z3";
           VERUS_USE_RUSTUP = "0";
           ZUCCHINI_ELF_TESTDATA = "${elfTestdata}";
+          ZUCCHINI_DEX_TESTDATA = "${dexTestdata}";
+          # Chromium tree for crates/zucchini-sys-all (all-formats C++ oracle).
+          ZUCCHINI_SYS_ALL_CHROMIUM_DIR = "${zucchiniSysSrc}/zucchini-sys-0.1.1/chromium";
         };
       });
 }

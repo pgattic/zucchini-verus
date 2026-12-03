@@ -55,6 +55,7 @@ decisions and the non-obvious C++ semantics that a faithful port must keep.
 | `disasm/elf.rs` | `disassembler_elf.{h,cc}`: `DisassemblerElf<T: ElfTraits>` base with the `ElfArch` hook trait (`parse_exec_section`, `post_process_rel32`), `DisassemblerElfIntel` (ElfX86 / ElfX64, now `UnverifiedElfX86/X64`); the whole file is a differential reference since Phase 7 (production uses `elf_verified.rs`) |
 | `disasm/elf_verified.rs` | adapter over `zucchini_verified::elf` and `::arm` (the Verus-verified ELF disassemblers used by `Disassembler::ElfX86/ElfX64/ElfAArch32/ElfAArch64`, the verified mixer, plus `detect_elf`) |
 | `disasm/elf_arm.rs` | `disassembler_elf.{h,cc}` ARM parts (differential reference since 7c): `ElfAArch32Traits` / `ElfAArch64Traits`, `DisassemblerElfArm<T>` (`UnverifiedElfAArch32` / `UnverifiedElfAArch64`), `is_exec_section_thumb2`, `make_mixer` (`MakeMixRel32`) |
+| `disasm/type_ztf.rs`, `disasm/ztf.rs` (+ `ztf/tests.rs`) | `type_ztf.h`, `disassembler_ztf.{h,cc}` + unittest (Phase 10b: `ZtfTranslator`, `ZtfParser`, `ZtfWriter`, `DisassemblerZtf`; unverified) |
 | `crates/zucchini-verified/src/{pe,elf,arm}/` | Verus-verified disassemblers (PE Phase 6; ELF base + Intel 7a, ARM utilities / finders / readers / writers / mixer 7b, `elf/arm.rs` ARM disassembler 7c); `Disassembler` uses them through `disasm/{win32,elf}_verified.rs` |
 | `gen/std_sort.rs` | libstdc++ `std::sort` (introsort), used where C++ sorts without a tie-break |
 | `apply.rs` | `zucchini_apply.cc` |

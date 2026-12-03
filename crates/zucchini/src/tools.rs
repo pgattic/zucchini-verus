@@ -14,7 +14,7 @@ use std::io::Write;
 
 use crate::disasm::Disassembler;
 use crate::element_detection::{
-    detect_element_from_disassembler, make_disassembler_of_type, make_disassembler_without_fallback,
+    detect_element_from_disassembler_with, make_disassembler_of_type, make_disassembler_without_fallback_with, Formats,
     ElementFinder,
 };
 use crate::r#gen::encoded_view::EncodedView;
@@ -52,6 +52,8 @@ pub fn exe_type_string(disasm: &Disassembler) -> String {
         Disassembler::ElfX64(_) => "ELF x64".to_string(),
         Disassembler::ElfAArch32(_) => "ELF ARM".to_string(),
         Disassembler::ElfAArch64(_) => "ELF ARM64".to_string(),
+        Disassembler::Dex(d) => d.exe_type_string(),
+        Disassembler::Ztf(d) => d.exe_type_string(),
     }
 }
 
@@ -66,7 +68,12 @@ pub fn element_match_to_string(m: &ElementMatch) -> String {
 /// `ReadReferences`: prints stats on references found in `image`; with
 /// `do_dump` also every reference (location and target).
 pub fn read_references(image: &[u8], do_dump: bool, out: &mut dyn Write) -> Status {
-    let Some(mut disasm) = make_disassembler_without_fallback(image) else {
+    read_references_with(image, do_dump, Formats::default(), out)
+}
+
+/// [`read_references`] with explicit detection [`Formats`] (Rust-specific).
+pub fn read_references_with(image: &[u8], do_dump: bool, formats: Formats, out: &mut dyn Write) -> Status {
+    let Some(mut disasm) = make_disassembler_without_fallback_with(image, formats) else {
         return finish(out, "Input file not recognized as executable.\n", Status::InvalidOldImage);
     };
     let mut text = String::new();
@@ -124,12 +131,13 @@ pub fn detect_all(
 ) -> Status {
     sub_image_list.clear();
     let size = image.len();
+    let formats = options.formats;
     let mut last_out_pos = 0usize;
     let mut total_bytes_found = 0usize;
     let mut text = String::new();
 
     let mut finder =
-        ElementFinder::new(image, detect_element_from_disassembler, options.start_scan_at.unwrap_or(0));
+        ElementFinder::new(image, |img: &[u8]| detect_element_from_disassembler_with(img, formats), options.start_scan_at.unwrap_or(0));
     while let Some(element) = finder.get_next() {
         sub_image_list.push(element);
         let pos = element.offset;
@@ -176,17 +184,19 @@ pub fn match_all(
     out: &mut dyn Write,
 ) -> Status {
     let imposed = options.imposed_matches.as_deref().unwrap_or("");
+    let formats = options.formats;
+    let detect = move |img: &[u8]| detect_element_from_disassembler_with(img, formats);
     let mut text = String::new();
     let (ok, matches, num_identical) = if imposed.is_empty() {
         let mut m =
-            HeuristicEnsembleMatcher::new(options.start_scan_at.unwrap_or(0), detect_element_from_disassembler);
+            HeuristicEnsembleMatcher::new(options.start_scan_at.unwrap_or(0), detect);
         m.enable_verbose();
         let ok = m.run_match(old_image, new_image);
         text.push_str(&m.take_log());
         (ok, m.matches().to_vec(), m.num_identical())
     } else {
         // C++ only logs a warning when -start-scan-at is given with -impose.
-        let mut m = ImposedEnsembleMatcher::new(imposed, detect_element_from_disassembler);
+        let mut m = ImposedEnsembleMatcher::new(imposed, detect);
         let ok = m.run_match(old_image, new_image);
         (ok, m.matches().to_vec(), m.num_identical())
     };

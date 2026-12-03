@@ -4,6 +4,7 @@
 pub mod abs32_utils;
 pub mod arm_utils;
 pub mod address_translator;
+pub mod dex;
 pub mod elf;
 pub mod elf_arm;
 pub mod elf_verified;
@@ -14,10 +15,13 @@ pub mod rel32_utils;
 pub mod rel32_utils_arm;
 pub mod reloc_elf;
 pub mod reloc_win32;
+pub mod type_dex;
 pub mod type_elf;
 pub mod type_win_pe;
+pub mod type_ztf;
 pub mod win32;
 pub mod win32_verified;
+pub mod ztf;
 
 use crate::status::Error;
 use crate::types::{ExecutableType, Offset, PoolTag, Reference, TypeTag};
@@ -47,6 +51,8 @@ pub enum Disassembler {
     ElfX64(DisassemblerElfX64),
     ElfAArch32(DisassemblerElfAArch32),
     ElfAArch64(DisassemblerElfAArch64),
+    Dex(dex::DisassemblerDex),
+    Ztf(ztf::DisassemblerZtf),
 }
 
 impl Disassembler {
@@ -65,6 +71,9 @@ impl Disassembler {
             ExecutableType::ElfX64 => DisassemblerElfX64::parse(image).map(Disassembler::ElfX64),
             ExecutableType::ElfAArch32 => DisassemblerElfAArch32::parse(image).map(Disassembler::ElfAArch32),
             ExecutableType::ElfAArch64 => DisassemblerElfAArch64::parse(image).map(Disassembler::ElfAArch64),
+            ExecutableType::Dex => dex::DisassemblerDex::parse(image).map(Disassembler::Dex),
+            ExecutableType::Ztf => ztf::DisassemblerZtf::parse(image).map(Disassembler::Ztf),
+            // (also add the enum variants and the `size`/`exe_type`/`reference_groups`/... arms)
             _ => None,
         }
     }
@@ -77,6 +86,8 @@ impl Disassembler {
             Disassembler::ElfX64(d) => d.size(),
             Disassembler::ElfAArch32(d) => d.size(),
             Disassembler::ElfAArch64(d) => d.size(),
+            Disassembler::Dex(d) => d.size(),
+            Disassembler::Ztf(d) => d.size(),
         }
     }
 
@@ -88,6 +99,8 @@ impl Disassembler {
             Disassembler::ElfX64(d) => d.exe_type(),
             Disassembler::ElfAArch32(d) => d.exe_type(),
             Disassembler::ElfAArch64(d) => d.exe_type(),
+            Disassembler::Dex(d) => d.exe_type(),
+            Disassembler::Ztf(d) => d.exe_type(),
         }
     }
 
@@ -99,6 +112,8 @@ impl Disassembler {
             Disassembler::ElfX64(d) => d.num_equivalence_iterations(),
             Disassembler::ElfAArch32(d) => d.num_equivalence_iterations(),
             Disassembler::ElfAArch64(d) => d.num_equivalence_iterations(),
+            Disassembler::Dex(d) => d.num_equivalence_iterations(),
+            Disassembler::Ztf(d) => d.num_equivalence_iterations(),
         }
     }
 
@@ -112,6 +127,8 @@ impl Disassembler {
             Disassembler::ElfX64(d) => d.reference_groups(),
             Disassembler::ElfAArch32(d) => d.reference_groups(),
             Disassembler::ElfAArch64(d) => d.reference_groups(),
+            Disassembler::Dex(d) => d.reference_groups(),
+            Disassembler::Ztf(d) => d.reference_groups(),
         }
     }
 
@@ -130,6 +147,8 @@ impl Disassembler {
             Disassembler::ElfX64(d) => d.try_read_references(type_tag, lo, hi),
             Disassembler::ElfAArch32(d) => d.try_read_references(type_tag, lo, hi),
             Disassembler::ElfAArch64(d) => d.try_read_references(type_tag, lo, hi),
+            Disassembler::Dex(d) => d.try_read_references(type_tag, lo, hi),
+            Disassembler::Ztf(d) => d.try_read_references(type_tag, lo, hi),
             Disassembler::Win32X86(d) | Disassembler::Win32X64(d) => {
                 d.try_read_references(type_tag, lo, hi)
             }
@@ -154,6 +173,8 @@ impl Disassembler {
             Disassembler::ElfX64(d) => d.make_writer(type_tag),
             Disassembler::ElfAArch32(d) => d.make_writer(type_tag),
             Disassembler::ElfAArch64(d) => d.make_writer(type_tag),
+            Disassembler::Dex(d) => ReferenceWriter::Dex(d.make_writer(type_tag)),
+            Disassembler::Ztf(d) => ReferenceWriter::Ztf(d.make_writer(type_tag)),
         }
     }
 

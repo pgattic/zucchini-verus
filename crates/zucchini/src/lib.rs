@@ -23,6 +23,7 @@ pub mod varint;
 
 pub use apply::apply_buffer;
 pub use r#gen::{generate_buffer, generate_buffer_raw};
+pub use element_detection::Formats;
 pub use status::{Error, Status};
 
 /// Applies the serialized `patch` to `old`, returning the new image, through the
@@ -101,6 +102,9 @@ pub struct GenerateOptions {
     /// File offset at which to start element detection (`-start-scan-at=`).
     /// Meaningless (ignored) with `raw` or imposed matches, as in C++.
     pub start_scan_at: Option<u32>,
+    /// Optional executable formats considered by element detection (Rust-specific; C++ fixes
+    /// this at compile time). Default: WIN + ELF only, as the stock oracle.
+    pub formats: Formats,
 }
 
 /// Generates a serialized patch with `opts`, certified like [`generate_patch`]
@@ -130,12 +134,13 @@ pub fn generate_patch_with(old: &[u8], new: &[u8], opts: &GenerateOptions) -> Re
 /// [`generate_patch_with`] without certification. Used by differential tests.
 #[doc(hidden)]
 pub fn generate_patch_with_uncertified(old: &[u8], new: &[u8], opts: &GenerateOptions) -> Result<Vec<u8>, Error> {
-    let writer = r#gen::generate_buffer_with(
+    let writer = r#gen::generate_buffer_with_formats(
         old,
         new,
         opts.raw,
         opts.imposed_matches.as_deref().unwrap_or(""),
         opts.start_scan_at.unwrap_or(0),
+        opts.formats,
     )?;
     let mut out = Vec::with_capacity(writer.serialized_size());
     writer.serialize_into(&mut out)?;

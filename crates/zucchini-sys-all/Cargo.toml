@@ -1,0 +1,21 @@
+[package]
+name = "zucchini-sys-all"
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.85"
+authors = ["mriise <me@mriise.net>"]
+build = "build.rs"
+# Distinct from zucchini-sys ("zucchini"): Cargo allows one package per `links` key.
+links = "zucchini_all"
+publish = false
+description = "zucchini-sys 0.1.1 built with ALL formats on (PE, ELF, DEX, ZTF); Chromium tree comes from ZUCCHINI_SYS_ALL_CHROMIUM_DIR"
+license = "BSD-3-Clause"
+repository = "https://github.com/mriise/zucchini-rs"
+
+[lib]
+name = "zucchini_sys_all"
+path = "src/lib.rs"
+
+[build-dependencies]
+cc = "1.4.6"
+diffy = "0.5.2"

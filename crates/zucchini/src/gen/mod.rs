@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use crate::disasm::ReferenceMixer;
 
-use crate::element_detection::{detect_element_from_disassembler, make_disassembler_of_type};
+use crate::element_detection::{detect_element_from_disassembler_with, make_disassembler_of_type, Formats};
 use crate::offset_mapper::OffsetMapper;
 use crate::patch::header::RawDeltaUnit;
 use crate::target_pool::TargetPool;
@@ -581,17 +581,30 @@ pub fn generate_buffer_with(
     imposed_matches: &str,
     start_scan_at: Offset,
 ) -> Result<EnsemblePatchWriter, Error> {
+    generate_buffer_with_formats(old, new, is_raw, imposed_matches, start_scan_at, Formats::default())
+}
+
+/// [`generate_buffer_with`] with explicit element-detection [`Formats`] (Rust-specific).
+pub fn generate_buffer_with_formats(
+    old: &[u8],
+    new: &[u8],
+    is_raw: bool,
+    imposed_matches: &str,
+    start_scan_at: Offset,
+    formats: Formats,
+) -> Result<EnsemblePatchWriter, Error> {
+    let detect = move |image: &[u8]| detect_element_from_disassembler_with(image, formats);
     if !imposed_matches.is_empty() {
         return generate_buffer_common(
             old,
             new,
-            ImposedEnsembleMatcher::new(imposed_matches, detect_element_from_disassembler),
+            ImposedEnsembleMatcher::new(imposed_matches, detect),
         );
     }
     if is_raw {
         return generate_buffer_raw(old, new);
     }
-    generate_buffer_common(old, new, HeuristicEnsembleMatcher::new(start_scan_at, detect_element_from_disassembler))
+    generate_buffer_common(old, new, HeuristicEnsembleMatcher::new(start_scan_at, detect))
 }
 
 /// `GenerateBufferImposed`.

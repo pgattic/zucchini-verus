@@ -57,6 +57,8 @@ const COMMANDS: &[Command] = &[
     },
 ];
 
+/// Usage text must stay identical to C++ (tested); the Rust-specific switches `-dex`, `-ztf`,
+/// `-all-formats` (see `read_formats`) are documented in the README only.
 fn print_usage() {
     eprintln!("Version: 2.0");
     eprintln!("Usage:");
@@ -127,12 +129,21 @@ fn parse_stream_u32(s: &str) -> u32 {
     if neg { (v as u32).wrapping_neg() } else { v as u32 }
 }
 
+/// Rust-specific switches (C++ fixes the formats at compile time): `-dex`, `-ztf`, `-all-formats`
+/// enable element detection of DEX / ZTF. Default: PE + ELF only, like the stock build.
+fn read_formats(switches: &[(String, Option<String>)]) -> zucchini::Formats {
+    let has = |name: &str| switches.iter().any(|(k, _)| k == name);
+    let all = has("all-formats");
+    zucchini::Formats { dex: all || has("dex"), ztf: all || has("ztf") }
+}
+
 /// `ReadGenerateOptions` in `zucchini_commands.cc`.
 fn read_generate_options(switches: &[(String, Option<String>)]) -> zucchini::GenerateOptions {
     zucchini::GenerateOptions {
         raw: switches.iter().any(|(k, _)| k == "raw"),
         imposed_matches: Some(switch_value(switches, "impose").unwrap_or("").to_string()),
         start_scan_at: switch_value(switches, "start-scan-at").map(parse_stream_u32),
+        formats: read_formats(switches),
     }
 }
 
@@ -192,7 +203,7 @@ fn run() -> ExitCode {
                 Ok(v) => v,
                 Err(c) => return c,
             };
-            let status = tools::read_references(&image, has("dump"), &mut std::io::stdout().lock());
+            let status = tools::read_references_with(&image, has("dump"), read_formats(&switches), &mut std::io::stdout().lock());
             if status != Status::Success {
                 eprintln!("Fatal error found when dumping references.");
             }

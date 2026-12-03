@@ -205,10 +205,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "zucchini-oracle-all"
+version = "0.1.0"
+dependencies = [
+ "zucchini",
+ "zucchini-sys-all",
+ "zucchini-verified",
+]
+
+[[package]]
 name = "zucchini-sys"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26631e0772fe9c35214f2f2d6042c3f6d2644bdcba5e2e164024d58d1c3a636e"
+dependencies = [
+ "cc",
+ "diffy",
+]
+
+[[package]]
+name = "zucchini-sys-all"
+version = "0.1.1"
 dependencies = [
  "cc",
  "diffy",

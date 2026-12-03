@@ -1,0 +1,14 @@
+[package]
+name = "zucchini-oracle-all"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Differential-testing oracle: Chromium Zucchini C++ with ALL formats (DEX, ZTF too) via zucchini-sys-all"
+license = "BSD-3-Clause"
+
+[dependencies]
+zucchini-sys-all = { path = "../zucchini-sys-all" }
+zucchini = { path = "../zucchini" }
+
+[dev-dependencies]
+zucchini-verified = { path = "../zucchini-verified" }
