@@ -2,7 +2,7 @@
 //!
 //! `ZtfTranslator` (offset <-> line/column), `ZtfParser` (absolute / relative reference
 //! matching), `ZtfWriter` (reference writing), the 24 reference types (4 pools x {abs, rel} x
-//! 1-3 digits) and `DisassemblerZtf`. Where C++ would hit a `CHECK` / out-of-bounds read the port
+//! 1-3 digits) and `UnverifiedZtf`. Where C++ would hit a `CHECK` / out-of-bounds read the port
 //! returns `Err` / `false`.
 
 use crate::status::{Error, Status};
@@ -375,7 +375,7 @@ fn write_rel(image: &mut [u8], cfg: &ZtfConfig, offset: Offset, rel: DeltaLineCo
 }
 
 // ---------------------------------------------------------------------------
-// DisassemblerZtf
+// UnverifiedZtf
 // ---------------------------------------------------------------------------
 
 /// `ReadZtfHeader`: the image is at least header + footer long and starts with `ZTxt`.
@@ -383,15 +383,17 @@ fn read_ztf_header(image: &[u8]) -> bool {
     image.len() >= TOTAL_MAGIC_SIZE && image.starts_with(b"ZTxt")
 }
 
-/// `DisassemblerZtf`.
+/// The unverified port of `DisassemblerZtf`: kept only as the differential reference for the
+/// verified implementation (`zucchini_verified::ztf`, adapter `ztf_verified.rs`).
+#[doc(hidden)]
 #[derive(Debug, Clone, Default)]
-pub struct DisassemblerZtf {
+pub struct UnverifiedZtf {
     /// The image shrunk to the end of the footer.
     image: Vec<u8>,
     translator: ZtfTranslator,
 }
 
-impl DisassemblerZtf {
+impl UnverifiedZtf {
     pub const VERSION: u16 = 1;
 
     /// `QuickDetect`.
@@ -424,7 +426,7 @@ impl DisassemblerZtf {
         if !translator.init(&shrunk) {
             return None;
         }
-        Some(DisassemblerZtf { image: shrunk, translator })
+        Some(UnverifiedZtf { image: shrunk, translator })
     }
 
     pub fn size(&self) -> usize {

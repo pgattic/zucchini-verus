@@ -10,7 +10,7 @@ Phase 0:
 - Patch format 2.0 reader and writer (bit-exact with the C++ implementation).
 - `apply` (old file + patch -> new file) with CRC32 checks.
 - Raw patch generation (suffix-array based equivalence matching, no disassembly).
-- Disassemblers: x86/x64 Windows PE (Phase 3) and ELF x86/x64/AArch32/AArch64 (Phase 4) are ported; DEX is ported (opt-in with `-dex`, Phase 10c; not yet verified) and ZTF is ported (opt-in with `-ztf`, Phase 10b; not yet verified), so
+- Disassemblers: x86/x64 Windows PE (Phase 3) and ELF x86/x64/AArch32/AArch64 (Phase 4) are ported; DEX is ported and verified (opt-in with `-dex`, Phases 10c and 10d-DEX) and ZTF is ported and verified (opt-in with `-ztf`, Phases 10b and 10d-ZTF), so
   files containing only those are patched as raw data. ELF default gen is byte-identical to C++ on the real-binary fixtures for all four architectures, including ARM reference mixers (see `docs/PHASE4.md`).
 - Non-raw `-gen` (`zucchini::generate_patch`) runs the C++ default pipeline (element
   detection, ensemble matching, reference-aware patches for PE and ELF images;
@@ -63,6 +63,20 @@ deterministic (`rg -n "assume|admit|external_body|no_decreases" crates/zucchini-
 and the certification in `generate_patch` call `zucchini_verified::apply::apply` / `certify::certify_patch`; the code left in
 `crates/zucchini` on the apply path only maps status codes.
 
+Phase 10d-DEX ([`docs/PHASE10.md`](docs/PHASE10.md)) re-implements the DEX disassembler in Verus
+(`crates/zucchini-verified/src/dex/`: header / map list / code item parsing, the Dalvik instruction table and parser,
+the item, cached-list and instruction readers for all 42 reference types, writers) and proves it total (no panic, no
+overflow, in-bounds, terminating, writers touch only `[location, location + width)`); `Disassembler::Dex` uses it for apply
+and gen through the dispatcher (`Inner::Dex`). Which references it finds is checked by differential tests against the
+unverified port (kept as a hidden reference) and byte-identity with the all-formats C++ oracle, not proven.
+
+Phase 10d-ZTF ([`docs/PHASE10.md`](docs/PHASE10.md)) re-implements the Zucchini Text Format disassembler in Verus
+(`crates/zucchini-verified/src/ztf/`: `ZtfTranslator`, the matchers / readers and writers of the 24 reference types,
+reference groups, detection) with the same T1 guarantees (no panic, no overflow, in bounds, terminating; writers only
+touch `[location, location + width)`), routes `EXE_ZTF` through the verified dispatcher, and makes `Disassembler::Ztf` an adapter over it
+(`disasm/ztf_verified.rs`, the unverified `UnverifiedZtf` is a hidden differential reference). ZTF elements are therefore covered by
+the same trust statement as PE and ELF: only determinism of the verified code (`disasm_link.rs`) is assumed.
+
 See `docs/PORTING.md` for porting rules and C++ semantics that must be preserved.
 
 ## Build and test
@@ -95,7 +109,7 @@ text matches the C++ tools. `CRC32:` is printed with uppercase hex digits.
 
 `-dex`, `-ztf` and `-all-formats` are Rust-specific (C++ fixes the formats at compile time with `ENABLE_DEX` /
 `ENABLE_ZTF`): they enable detection of DEX / ZTF elements in `-gen`, `-read`, `-detect` and `-match`. The default
-(PE + ELF only) is what the stock build does. DEX is ported and wired (10c; `-dex` works: gen and unverified apply are byte-identical to C++, the verified apply/`apply` does not support DEX until 10d, so `-gen` with DEX elements falls back to the literal patch). ZTF is ported and wired (10b; `-ztf` works: gen and unverified apply are byte-identical to C++; same 10d caveat as DEX: the verified `apply` rejects ZTF patches and `generate_patch_with` falls back to the certified raw patch).
+(PE + ELF only) is what the stock build does. DEX is ported, wired and verified (10c, 10d-DEX; `-dex` works: gen is byte-identical to C++, and the verified `apply` applies C++- and Rust-generated DEX patches; `generate_patch_with` certifies them without falling back). ZTF is ported, wired and verified (10b, 10d-ZTF; `-ztf` works: gen is byte-identical to C++, and the verified `apply` applies C++- and Rust-generated ZTF patches; `generate_patch_with` certifies them without falling back).
 Library: `zucchini::Formats { dex, ztf }`, `GenerateOptions::formats`.
 
 `-keep` behaves as in C++ for `-gen` and `-apply`: the output file is created (truncated) before the inputs are read

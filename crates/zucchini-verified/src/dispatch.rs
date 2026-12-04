@@ -10,10 +10,13 @@
 use vstd::prelude::*;
 
 use crate::disasm_model::{Reference, RefTraits};
+use crate::dex::disassembler::DisassemblerDex;
+use crate::dex::writer::DexWriter;
 use crate::elf::arm::DisassemblerElfArm;
 use crate::elf::disassembler_elf::ElfWriter;
 use crate::elf::intel::DisassemblerElfIntel;
 use crate::pe::win32::{DisassemblerWin32, ReferenceWriter};
+use crate::ztf::disassembler_ztf::{DisassemblerZtf, ZtfWriter};
 
 verus! {
 
@@ -25,6 +28,8 @@ pub const EXE_ELF_X86: u32 = 0x3638_7845;
 pub const EXE_ELF_X64: u32 = 0x3436_7845;
 pub const EXE_ELF_AARCH32: u32 = 0x3233_4145;
 pub const EXE_ELF_AARCH64: u32 = 0x3436_4145;
+pub const EXE_DEX: u32 = 0x2058_4544;
+pub const EXE_ZTF: u32 = 0x2046_545A;
 
 /// The parsed disassembler of one kind. `NoOp` carries only the image size
 /// (`DisassemblerNoOp`: no groups, no references, writes are no-ops).
@@ -33,6 +38,8 @@ pub enum Inner {
     Win32(DisassemblerWin32),
     ElfIntel(DisassemblerElfIntel),
     ElfArm(DisassemblerElfArm),
+    Dex(DisassemblerDex),
+    Ztf(DisassemblerZtf),
 }
 
 /// A disassembler of any supported type, with the ghost identity
@@ -45,7 +52,7 @@ pub struct VerifiedDisassembler {
 
 impl VerifiedDisassembler {
     /// `MakeDisassemblerOfType` plus `size()`: `None` for unknown/unsupported
-    /// codes (Dex, Ztf, Unknown, garbage) and for images that do not parse.
+    /// codes (Dex, Unknown, garbage) and for images that do not parse.
     /// `NoOp` always parses with `size() == image.len()`.
     pub fn make(exe: u32, image: &[u8]) -> (r: Option<(Self, usize)>)
         ensures
@@ -73,11 +80,29 @@ impl VerifiedDisassembler {
                 None => None,
             };
         }
+        if exe == EXE_DEX {
+            return match DisassemblerDex::parse(image) {
+                Some(d) => {
+                    let n = d.size();
+                    Some((VerifiedDisassembler { exe, img: Ghost(image@), inner: Inner::Dex(d) }, n))
+                },
+                None => None,
+            };
+        }
         if exe == EXE_ELF_AARCH32 || exe == EXE_ELF_AARCH64 {
             return match DisassemblerElfArm::parse(image, exe == EXE_ELF_AARCH64) {
                 Some(d) => {
                     let n = d.size();
                     Some((VerifiedDisassembler { exe, img: Ghost(image@), inner: Inner::ElfArm(d) }, n))
+                },
+                None => None,
+            };
+        }
+        if exe == EXE_ZTF {
+            return match DisassemblerZtf::parse(image) {
+                Some(d) => {
+                    let n = d.size();
+                    Some((VerifiedDisassembler { exe, img: Ghost(image@), inner: Inner::Ztf(d) }, n))
                 },
                 None => None,
             };
@@ -114,7 +139,31 @@ impl VerifiedDisassembler {
                     i += 1;
                 }
             },
+            Inner::Dex(d) => {
+                let g = d.reference_groups();
+                let mut i: usize = 0;
+                while i < g.len()
+                    invariant
+                        i <= g.len(),
+                    decreases g.len() - i,
+                {
+                    out.push(RefTraits { type_tag: g[i].type_tag, pool_tag: g[i].pool_tag });
+                    i += 1;
+                }
+            },
             Inner::ElfArm(d) => {
+                let g = d.reference_groups();
+                let mut i: usize = 0;
+                while i < g.len()
+                    invariant
+                        i <= g.len(),
+                    decreases g.len() - i,
+                {
+                    out.push(RefTraits { type_tag: g[i].type_tag, pool_tag: g[i].pool_tag });
+                    i += 1;
+                }
+            },
+            Inner::Ztf(d) => {
                 let g = d.reference_groups();
                 let mut i: usize = 0;
                 while i < g.len()
@@ -141,6 +190,8 @@ impl VerifiedDisassembler {
             Inner::Win32(d) => d.try_read_references(tag, lo, hi),
             Inner::ElfIntel(d) => d.try_read_references(tag, lo, hi),
             Inner::ElfArm(d) => d.try_read_references(tag, lo, hi),
+            Inner::Dex(d) => d.try_read_references(tag, lo, hi),
+            Inner::Ztf(d) => d.try_read_references(tag, lo, hi),
         };
         match res {
             Ok(v) => Some(v),
@@ -187,8 +238,38 @@ impl VerifiedDisassembler {
                 }
                 true
             },
+            Inner::Dex(d) => {
+                let mut w: DexWriter = d.make_writer(tag);
+                let mut i: usize = 0;
+                while i < refs.len()
+                    invariant
+                        i <= refs.len(),
+                    decreases refs.len() - i,
+                {
+                    if w.put_next(cur, refs[i]).is_err() {
+                        return false;
+                    }
+                    i += 1;
+                }
+                true
+            },
             Inner::ElfArm(d) => {
                 let mut w: ElfWriter = d.make_writer(tag);
+                let mut i: usize = 0;
+                while i < refs.len()
+                    invariant
+                        i <= refs.len(),
+                    decreases refs.len() - i,
+                {
+                    if w.put_next(cur, refs[i]).is_err() {
+                        return false;
+                    }
+                    i += 1;
+                }
+                true
+            },
+            Inner::Ztf(d) => {
+                let mut w: ZtfWriter = d.make_writer(tag);
                 let mut i: usize = 0;
                 while i < refs.len()
                     invariant

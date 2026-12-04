@@ -76,6 +76,11 @@ fn exe_codes() -> Vec<u32> {
 }
 
 fn check_image(name: &str, img: &[u8]) {
+    let tag_limit = if img.len() < 200_000 { 26u8 } else { 6 };
+    check_image_tags(name, img, tag_limit);
+}
+
+fn check_image_tags(name: &str, img: &[u8], tag_limit: u8) {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15 ^ img.len() as u64);
     for exe in exe_codes() {
         let g = Glue::make(exe, img);
@@ -91,7 +96,7 @@ fn check_image(name: &str, img: &[u8]) {
             let len = (rng.next() % 4096) as u32;
             windows.push((a, a.saturating_add(len).min(n)));
         }
-        for tag in 0..6u8 {
+        for tag in 0..tag_limit {
             for &(lo, hi) in &windows {
                 assert_eq!(g.read(tag, lo, hi), v.read(tag, lo, hi), "{name} exe {exe:#x} tag {tag} [{lo},{hi})");
             }
@@ -124,6 +129,8 @@ fn exe_constants_match() {
     assert_eq!(EXE_ELF_X64, ExecutableType::ElfX64.to_u32());
     assert_eq!(EXE_ELF_AARCH32, ExecutableType::ElfAArch32.to_u32());
     assert_eq!(EXE_ELF_AARCH64, ExecutableType::ElfAArch64.to_u32());
+    assert_eq!(EXE_DEX, ExecutableType::Dex.to_u32());
+    assert_eq!(EXE_ZTF, ExecutableType::Ztf.to_u32());
 }
 
 #[test]
@@ -180,4 +187,72 @@ fn elf_fixtures() {
         n += 1;
     }
     assert!(n > 0, "no ELF files under {root}");
+}
+
+#[test]
+fn ztf_documents() {
+    // `EXE_ZTF` is accepted by `make` on well-formed documents (the glue is the verified
+    // adapter, so this also checks the dispatcher's routing, tags and writers), and rejected on
+    // other exe codes / garbage.
+    let normal: &[u8] = b"ZTxt\nHello World!\nThis is an example of an absolute reference <<1,1>>\nAnd {-01,+05} is an example of a relative ref\ntxTZ\n";
+    let oob: &[u8] = b"ZTxt<1,1>\nHello World!\nThis is an example of an OOB absolute reference <890,605>\nAnd {-050,+100} is an example of an OOB relative ref.\nbut [+00,+10] is valid at least. As is (1,5).\n<1, 6> and { ,1} aren't nor is {4,5]\n{7,6}<1,1><2,3>{+00,+00}{004,100}[+00,+60][+000,-100]<-000,-035>(-00,-00)txTZ\n";
+    let mut every = String::from("ZTxt\n");
+    for pool in 0..4 {
+        let (o, c) = [('<', '>'), ('{', '}'), ('[', ']'), ('(', ')')][pool];
+        every += &format!("{o}1,1{c}{o}01,02{c}{o}001,003{c}{o}+0,+0{c}{o}+01,-02{c}{o}-001,+003{c} xx\n");
+    }
+    every += "txTZ\n";
+    for (name, doc) in [("normal", normal), ("oob", oob), ("every", every.as_bytes())] {
+        let (d, size) = VerifiedDisassembler::make(zucchini_verified::dispatch::EXE_ZTF, doc).expect(name);
+        assert_eq!(size, doc.len(), "{name}");
+        assert_eq!(d.groups().len(), 24);
+        check_image(name, doc);
+        let mut trailing = doc.to_vec();
+        trailing.extend_from_slice(b"TRAILING");
+        check_image(name, &trailing);
+        for cut in (0..doc.len()).step_by(7) {
+            check_image(name, &doc[..cut]);
+        }
+    }
+}
+
+#[test]
+fn dex_fixtures() {
+    // `EXE_DEX` through the verified dispatcher (the glue is the verified adapter): all 42
+    // reference types, reads over windows and writes, for every fixture (smali + real), and
+    // wrong exe codes on them (covered by `check_image`'s code list).
+    let Ok(root) = std::env::var("ZUCCHINI_DEX_TESTDATA") else {
+        eprintln!("ZUCCHINI_DEX_TESTDATA unset: skipping");
+        return;
+    };
+    let mut files = Vec::new();
+    walk(std::path::Path::new(&root), &mut files);
+    let mut n = 0;
+    for p in files {
+        let Ok(img) = std::fs::read(&p) else { continue };
+        let Some((d, size)) = VerifiedDisassembler::make(zucchini_verified::dispatch::EXE_DEX, &img) else {
+            panic!("{} must parse as DEX", p.display());
+        };
+        assert_eq!(size, img.len());
+        assert_eq!(d.groups().len(), 42);
+        // 3 MB images: the reads dominate, keep the tag set smaller there.
+        let tags = if img.len() > 1 << 20 { 12 } else { 42 };
+        check_image_tags(&p.display().to_string(), &img, tags);
+        let mut trailing = img.clone();
+        trailing.extend_from_slice(b"TRAILING");
+        assert!(VerifiedDisassembler::make(zucchini_verified::dispatch::EXE_DEX, &trailing).map(|(_, s)| s) == Some(size));
+        n += 1;
+    }
+    assert!(n >= 10, "expected the 10 DEX fixtures under {root}, found {n}");
+}
+
+#[test]
+fn dex_synthetic_and_garbage() {
+    // Junk and truncated DEX headers are rejected by both sides.
+    let mut hdr = vec![0u8; 112];
+    hdr[..8].copy_from_slice(b"dex\n039\0");
+    check_image("dex header only", &hdr);
+    hdr[32..36].copy_from_slice(&112u32.to_le_bytes());
+    hdr[52..56].copy_from_slice(&112u32.to_le_bytes());
+    check_image("dex header + map off", &hdr);
 }

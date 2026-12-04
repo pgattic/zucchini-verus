@@ -300,3 +300,115 @@ digit limits 9/10, 99/100, 998/999 lines, line length 999/1000):
 Fixes needed: none, the port matched C++ on the first full run. (Mutation check: breaking the `-0` rule makes the pairs test fail.)
 
 Unfinished for 10b: the Verus ZTF (10d) so verified `apply` / certified gen cover ZTF.
+
+## 10d-ZTF status: verified ZTF (done)
+
+Verus: ZTF adds about 55 verified items (full crate count with the concurrent DEX work: 930, 0 errors; was 755).
+Escape grep unchanged (only `disasm_link.rs`).
+
+### Files
+- `crates/zucchini-verified/src/ztf/{mod,type_ztf,disassembler_ztf}.rs`: `type_ztf.rs` has `LineCol` / `DeltaLineCol`, the
+  int16-truncating `add` / `sub` and `ZtfTranslator` (`init`, `is_valid`, `is_valid_delta`, `line_col_to_offset`,
+  `offset_to_line_col`; the line search is `pe::upper_bound`, the exact libstdc++ loop, over a vector that `init` builds sorted).
+  `disassembler_ztf.rs` has `decode_type` (tag -> pool / digits / abs-rel / delimiters / width), the matchers
+  (`match_abs`, `match_rel`, `match_digits`: fixed-layout, explicit positions instead of the stateful C++ `NextByte` cursor),
+  `ZtfWriter` (`put_next`, `write_abs`, `write_rel`, `safe_to_write_*`), `DisassemblerZtf` (`parse`, `size`,
+  `reference_groups`, `try_read_references`, `make_writer`), `quick_detect_ztf`, `detect_ztf`. No sorting is needed.
+- `src/dispatch.rs`: `EXE_ZTF` (`0x2046_545A`), `Inner::Ztf`, `make`, `groups`, `read`, `write` arms (fresh `ZtfWriter` per call).
+  `disasm_link.rs` is unchanged.
+- `crates/zucchini/src/disasm/ztf_verified.rs`: adapter (`DisassemblerZtf`, `VerifiedZtfWriter`, `detect_ztf`).
+  `Disassembler::Ztf` holds it; `ReferenceWriter::ZtfVerified`; `element_detection::detect_ztf` calls the verified detection.
+  `ztf.rs` keeps the old port as `UnverifiedZtf` (`#[doc(hidden)]`, differential reference; `ReferenceWriter::Ztf` is its writer).
+
+### Proven beyond T1 (cheap extras)
+- `ZtfWriter::put_next` ensures the image length is unchanged and every byte outside `[location, location + width(tag))`
+  is unchanged (`type_width_spec`; unknown tags have width 0 and fail with `Err`). `write_abs` / `write_rel` / `put_number` /
+  `put_sign` carry the same `untouched` frames.
+- `decode_type` ensures digits in 1..=3 and the width formula; readers need no other facts.
+
+### Behaviour identical to the unverified port (incl. failures)
+Unknown tag or `hi > size()` is `Err`; `lo >= hi` is an empty `Ok`; a match with an invalid target advances by 1, a valid one by its width;
+the writer silently skips unrepresentable writes and fails (`Err`) only when `location + width` overflows `u32`, as before.
+
+### Deviations from the unverified source (no behavioural difference)
+- `Default` / empty translator is not modelled (`is_valid` returns false and `offset_to_line_col` `None` when `line_starts` is empty, as in the port).
+- `ZtfWriter` stores the type tag and re-decodes it per `put_next` (instead of an `Option<(config, rel)>`) so the width / digit facts come with the tag.
+- Parser state (`offset`) is replaced by explicit positions (the layouts are fixed); `match_*` still check `hi < w || offset > hi - w` first.
+- `try_read_references` returns early for `lo >= hi` (the C++ loop does not run either).
+
+### Tests
+- `crates/zucchini/tests/ztf_verified_vs_unverified.rs`: about 37,500 images (synthesized documents of 0 to 300 lines with every pool x
+  digit count x abs/rel, 8% CRLF, noisy / out-of-range references; each also as 2 mutants (bit flips, byte edits, line deletion, noise
+  tokens, truncation, trailing footer), a random truncation, and the document doubled), the fixed documents of the C++ unit tests with every prefix,
+  the 997 / 998 / 999 newline and 996..1000 line-length limits, random bytes: parse acceptance, size, groups, `detect_ztf` for several minima,
+  every type tag 0..=25, 100, 255 over the full range and 17 windows (including `lo > hi`, beyond `size()`, `u32::MAX`),
+  writers on the document's own references plus hostile ones (3 stream lengths per tag), results and bytes identical; the "touches only
+  `[location, location + width)`" property checked per write. Mutation check: breaking the `-0` rule makes all three document tests fail.
+- `crates/zucchini/tests/dispatch_vs_glue.rs`: `EXE_ZTF` constant, ZTF documents (and truncations) through `VerifiedDisassembler::make`
+  with 24 reference tags on small images (the other tests now read 26 tags on images below 200 KB).
+- `crates/zucchini-oracle-all/tests/ztf.rs` (still byte-identical to all-on C++; it now uses `UnverifiedZtf` only to inspect documents): every
+  pair also checks `zucchini::apply` (verified) of the C++ patch and of the Rust patch, and that `generate_patch_with(formats.ztf)` equals the
+  uncertified candidate (no fallback). `ztf_generate_patch_with_falls_back_to_certified_raw` became `..._certifies_ztf_patches`.
+  Hostile patches / old images: the verified `apply` agrees with the unverified one (status and bytes) on every case.
+
+### Unfinished
+Nothing for ZTF. The shared `README` / `PORTING` text was updated for ZTF only; DEX is handled by its own stage.
+
+## 10d-DEX status: Verus DEX disassembler (done)
+
+Verus: `cargo verus verify -p zucchini-verified` reports **930 verified, 0 errors** for the whole crate (755 at the start of 10d;
+the number includes the concurrently developed ZTF modules). Escape grep (`assume|admit|external_body|no_decreases`) lists only
+`src/disasm_link.rs`.
+
+### Files (`crates/zucchini-verified/src/dex/`, all T1: no panic, no overflow, in bounds, terminating)
+- `mod.rs`: constants, `MapItem`, `covers_array`, bounded reads (`read_u16/u32` come from `pe::type_win_pe`).
+- `cursor.rs`: the `BufferSource` subset as free functions over `(image, pos)` with `pos <= len` preconditions: `align_on4`, `skip`,
+  `get_u32`, `get_uleb128` / `get_sleb128` / `skip_leb128` (bounded 5-byte loops, 5th byte's high bits dropped, `abs(INT_MIN)` quirk
+  handled in `instr.rs`). All proven to return a cursor `> pos` (strict progress) and `<= len`.
+- `instr.rs`: the 64-row opcode table as a `match` over opcode ranges (`find_instruction`, checked against the port's table for all
+  256 opcodes), `InstructionParser` (state `pos/end/payload_boundary` with `wf`, `read_next` strictly advances: termination), and
+  `parse_code_item` (alignment, tries, uleb/sleb handler lists).
+- `parse.rs`: `read_dex_header`, `parse_item_offsets`, `parse_annotations_directory_items`, `parse_code_items`.
+- `readers.rs`: `Mapper` enum (index / offset32 / method-handle / rel8 / rel16 / rel32 target mappers instead of closures),
+  `read_item_refs`, `read_cached_refs` (uses `pe::upper_bound`, the exact libstdc++ loop), `read_instruction_refs` (`code_filter`
+  per reference type), all with `decreases`.
+- `writer.rs`: `DexWriter::put_next`, proven to preserve the image length and to change only `[location, location + width)`
+  (`kind_width`).
+- `disassembler.rs`: `DisassemblerDex` (`parse`, `size`, `reference_groups`, `try_read_references`, `make_writer`), `detect_dex`.
+- `dispatch.rs`: `EXE_DEX`, `Inner::Dex`, arms in `make` / `groups` / `read` / `write`. `disasm_link.rs` is unchanged.
+
+### crates/zucchini
+`disasm/dex_verified.rs` is the adapter (types only); `Disassembler::Dex` and `ReferenceWriter::DexVerified` use it, so apply, gen and
+detection (`element_detection::detect_dex`) run the verified code. The unverified `disasm/dex.rs` + `type_dex.rs` stay as a
+`#[doc(hidden)]` differential reference (`disasm::dex::DisassemblerDex`, `ReferenceWriter::Dex`). `zucchini::apply` applies DEX
+patches; `generate_patch_with(formats.dex)` certifies them (no fallback to a raw patch).
+
+### Deviations from the unverified port (none observable)
+- Map items are looked up in the (at most 21) parsed items by linear search instead of a `BTreeMap` (same duplicate rejection).
+- `read_item_refs`: `cur_idx` is clamped to `num_items` after the start computation (a start past the end reads nothing either
+  way); the cached/instruction readers are literal transliterations.
+- The opcode table is a range `match` rather than a 256 entry array (the port's table is compared for all opcodes).
+- `DexWriter` with `item_size == 0` returns `Err` (unreachable: `make_writer` only builds non-zero sizes).
+
+### Tests
+- `crates/zucchini/tests/dex_verified_vs_unverified.rs` (7 tests): opcode table for all 256 opcodes; parse acceptance, detect, size,
+  image, code item offsets, groups, every type over the full range, degenerate windows (`(0, u32::MAX)`, `lo > hi`, past the end),
+  windows around real references and random windows, unknown tags (Err on both), writers on random reference streams (incl.
+  out-of-range / extreme locations and targets; results, bytes and the write frame) and write-back; on the 10 fixtures
+  (smali + real, also with trailing bytes), a synthetic DEX, every prefix of the synthetic image and of the smali fixtures
+  (plus patched-`file_size` prefixes), 4000 synthetic mutants (header, map list, body zones), 3000 try/catch images with random
+  (non-canonical, 1 to 6 byte) LEB128 handler lists, 400 mutants per smali fixture and 6 per real fixture. Results identical, no panics.
+- `crates/zucchini/tests/dispatch_vs_glue.rs`: `EXE_DEX` constant, `dex_fixtures` (all 42 types, windows, writes, wrong exe codes on
+  every fixture; 12 types on the 3 MB images), `dex_synthetic_and_garbage`.
+- `crates/zucchini-oracle-all/tests/dex.rs`: still byte-identical to the all-on C++; `check_gen` now also applies the Rust and C++
+  patches with the verified `zucchini::apply` and (for inputs < 600 KB) asserts `generate_patch_with == uncertified`;
+  `verified_path_dex_status` asserts the certified patch equals the uncertified candidate and C++ (the old Fatal / fallback
+  assertions were replaced); the hostile-patch and hostile-old-image tests also require `zucchini::apply` to agree with
+  `apply_unverified`; `dex_apply_perf_binaryeye` prints the apply timings.
+
+### Perf
+Release build, `dex_apply_perf_binaryeye` (binaryeye 181->182, 2.98 MB, C++ patch, best of 5): verified `zucchini::apply` 279 ms vs unverified `apply_unverified` 249 ms, ratio 1.12 (within the 1.5x budget).
+
+### Trusted base
+DEX adds nothing: it goes through the same `disasm_link.rs` determinism assumption as PE/ELF. Which references it finds is not
+proven (differential tests + C++ byte identity). The `global size_of usize == 8` assumption of `pe/mod.rs` applies (offset arithmetic).

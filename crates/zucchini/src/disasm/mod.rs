@@ -4,7 +4,9 @@
 pub mod abs32_utils;
 pub mod arm_utils;
 pub mod address_translator;
+#[doc(hidden)]
 pub mod dex;
+pub mod dex_verified;
 pub mod elf;
 pub mod elf_arm;
 pub mod elf_verified;
@@ -22,6 +24,7 @@ pub mod type_ztf;
 pub mod win32;
 pub mod win32_verified;
 pub mod ztf;
+pub mod ztf_verified;
 
 use crate::status::Error;
 use crate::types::{ExecutableType, Offset, PoolTag, Reference, TypeTag};
@@ -51,8 +54,8 @@ pub enum Disassembler {
     ElfX64(DisassemblerElfX64),
     ElfAArch32(DisassemblerElfAArch32),
     ElfAArch64(DisassemblerElfAArch64),
-    Dex(dex::DisassemblerDex),
-    Ztf(ztf::DisassemblerZtf),
+    Dex(dex_verified::DisassemblerDex),
+    Ztf(ztf_verified::DisassemblerZtf),
 }
 
 impl Disassembler {
@@ -71,8 +74,8 @@ impl Disassembler {
             ExecutableType::ElfX64 => DisassemblerElfX64::parse(image).map(Disassembler::ElfX64),
             ExecutableType::ElfAArch32 => DisassemblerElfAArch32::parse(image).map(Disassembler::ElfAArch32),
             ExecutableType::ElfAArch64 => DisassemblerElfAArch64::parse(image).map(Disassembler::ElfAArch64),
-            ExecutableType::Dex => dex::DisassemblerDex::parse(image).map(Disassembler::Dex),
-            ExecutableType::Ztf => ztf::DisassemblerZtf::parse(image).map(Disassembler::Ztf),
+            ExecutableType::Dex => dex_verified::DisassemblerDex::parse(image).map(Disassembler::Dex),
+            ExecutableType::Ztf => ztf_verified::DisassemblerZtf::parse(image).map(Disassembler::Ztf),
             // (also add the enum variants and the `size`/`exe_type`/`reference_groups`/... arms)
             _ => None,
         }
@@ -173,8 +176,8 @@ impl Disassembler {
             Disassembler::ElfX64(d) => d.make_writer(type_tag),
             Disassembler::ElfAArch32(d) => d.make_writer(type_tag),
             Disassembler::ElfAArch64(d) => d.make_writer(type_tag),
-            Disassembler::Dex(d) => ReferenceWriter::Dex(d.make_writer(type_tag)),
-            Disassembler::Ztf(d) => ReferenceWriter::Ztf(d.make_writer(type_tag)),
+            Disassembler::Dex(d) => ReferenceWriter::DexVerified(d.make_writer(type_tag)),
+            Disassembler::Ztf(d) => ReferenceWriter::ZtfVerified(d.make_writer(type_tag)),
         }
     }
 

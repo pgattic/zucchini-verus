@@ -2,8 +2,9 @@
 //! Stage 10c oracle tests for DEX: Rust port (formats.dex on) vs all-formats C++ (`zucchini-sys-all`).
 //!
 //! DEX fixtures come from `$ZUCCHINI_DEX_TESTDATA` (skipped with a note when unset); ELF composites
-//! additionally need `$ZUCCHINI_ELF_TESTDATA`. The verified dispatcher does not know DEX yet (10d),
-//! so Rust generation uses `generate_patch_with_uncertified` and Rust apply is `apply_unverified`.
+//! additionally need `$ZUCCHINI_ELF_TESTDATA`. Since 10d the verified dispatcher knows DEX: `zucchini::apply`
+//! (verified) applies C++- and Rust-generated DEX patches and certified generation no longer falls back; the
+//! uncertified generator and `apply_unverified` stay as the differential reference.
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -98,6 +99,16 @@ fn check_gen(name: &str, old: &[u8], new: &[u8]) -> R {
     assert!(out == new, "{name}: unverified apply of Rust patch differs");
     let out = apply_unverified(old, &cpp).unwrap_or_else(|e| panic!("{name}: unverified apply of C++ patch failed: {e}"));
     assert!(out == new, "{name}: unverified apply of C++ patch differs");
+    // Verified apply (DEX supported since 10d) of both patches.
+    let out = zucchini::apply(old, &rust).unwrap_or_else(|e| panic!("{name}: verified apply of Rust patch failed: {e:?}"));
+    assert!(out == new, "{name}: verified apply of Rust patch differs");
+    let out = zucchini::apply(old, &cpp).unwrap_or_else(|e| panic!("{name}: verified apply of C++ patch failed: {e:?}"));
+    assert!(out == new, "{name}: verified apply of C++ patch differs");
+    // Certified generation does not fall back (skipped for the 3 MB pairs: it generates again).
+    if old.len() < 600_000 {
+        let cert = zucchini::generate_patch_with(old, new, &dex_opts()).unwrap_or_else(|e| panic!("{name}: certified gen failed: {e:?}"));
+        assert!(cert == rust, "{name}: certified patch differs from the uncertified candidate");
+    }
     R { identical: rust == cpp, rust_ms, cpp_ms }
 }
 
@@ -318,16 +329,24 @@ fn cpp_gen_rust_apply_dex_mutants() {
     eprintln!("DEX mutants: {n} C++ patches applied identically");
 }
 
-/// The verified `apply` has no DEX yet: it must fail cleanly (not panic) on a patch with DEX
-/// elements, and the certified generator must fall back and still reproduce `new`.
+/// The verified `apply` handles DEX (10d): it reproduces `new` from the C++ and the Rust patch, and
+/// the certified generator no longer falls back (its patch is the uncertified candidate, with DEX
+/// elements, which C++ applies too).
 #[test]
 fn verified_path_dex_status() {
     skip_without_data!();
     let (old, new) = (dex_file(DIARY[0]), dex_file(DIARY[1]));
     let cpp = cpp_generate(&old, &new, false).unwrap();
-    eprintln!("zucchini::apply of DEX patch: {:?}", zucchini::apply(&old, &cpp).map(|v| v.len()));
+    assert_eq!(zucchini::apply(&old, &cpp).unwrap(), new);
+    let uncertified = generate_patch_with_uncertified(&old, &new, &dex_opts()).unwrap();
     let cert = zucchini::generate_patch_with(&old, &new, &dex_opts()).unwrap();
+    assert!(cert == uncertified, "certified DEX patch must equal the uncertified candidate (no fallback)");
+    assert!(cert == cpp, "certified DEX patch must be byte-identical to C++");
     assert_eq!(cpp_apply(&old, &cert).unwrap(), new);
+    assert_eq!(zucchini::apply(&old, &cert).unwrap(), new);
+    // Default formats: certified == uncertified == C++ raw.
+    let d = zucchini::generate_patch_with(&old, &new, &GenerateOptions::default()).unwrap();
+    assert!(d == cpp_generate(&old, &new, true).unwrap());
 }
 
 // ---------- default formats on DEX inputs ----------
@@ -423,6 +442,12 @@ fn run_hostile_patches(tag: &str, bases_in: &[Base<'_>], seed: u64, per_base: us
                 }
                 Err(e) => Err(e),
             };
+            // The verified apply must agree with the unverified one.
+            match (&rust, zucchini::apply(old, &m)) {
+                (Ok(a), Ok(b)) if *a == b => {}
+                (Err(_), Err(_)) => {}
+                (r, v) => bad.push(format!("{name} case {k}: verified apply disagrees (unverified ok={}, verified ok={})", r.is_ok(), v.is_ok())),
+            }
             let cpp = worker.apply(old, &m);
             let label = format!("{name} case {k}");
             match (&rust, cpp) {
@@ -465,6 +490,11 @@ fn run_hostile_old_images(tag: &str, bases: &[Base<'_>], seed: u64, per_base: us
             p[12..16].copy_from_slice(&zucchini::crc32::calculate_crc32(&o).to_le_bytes());
             cases += 1;
             let rust = apply_unverified(&o, &p);
+            match (&rust, zucchini::apply(&o, &p)) {
+                (Ok(a), Ok(b)) if *a == b => {}
+                (Err(_), Err(_)) => {}
+                (r, v) => bad.push(format!("{name} case {k}: verified apply disagrees (unverified ok={}, verified ok={})", r.is_ok(), v.is_ok())),
+            }
             let cpp = worker.apply(&o, &p);
             let label = format!("{name} case {k}");
             match (&rust, cpp) {
@@ -524,4 +554,31 @@ fn dex_perf_binaryeye() {
     let (old, new) = (dex_file(BE[0]), dex_file(BE[1]));
     let r = check_gen("binaryeye 181->182", &old, &new);
     eprintln!("PERF binaryeye 181->182 ({} bytes): rust {} ms, C++ {} ms, identical={}", new.len(), r.rust_ms, r.cpp_ms, r.identical);
+}
+
+/// Apply time of the verified applier (DEX through `zucchini_verified::dex`) vs the unverified
+/// reference on the 3 MB binaryeye pair (`cargo test --release ... -- --nocapture` for real numbers).
+#[test]
+fn dex_apply_perf_binaryeye() {
+    skip_without_data!();
+    let (old, new) = (dex_file(BE[0]), dex_file(BE[1]));
+    let patch = cpp_generate(&old, &new, false).unwrap();
+    let best = |f: &dyn Fn() -> Vec<u8>| {
+        let mut best = u128::MAX;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            let out = f();
+            best = best.min(t.elapsed().as_micros());
+            assert!(out == new);
+        }
+        best
+    };
+    let verified = best(&|| zucchini::apply(&old, &patch).unwrap());
+    let unverified = best(&|| apply_unverified(&old, &patch).unwrap());
+    eprintln!(
+        "PERF apply binaryeye 181->182 (best of 5): verified {} us, unverified {} us, ratio {:.2}",
+        verified,
+        unverified,
+        verified as f64 / unverified as f64
+    );
 }

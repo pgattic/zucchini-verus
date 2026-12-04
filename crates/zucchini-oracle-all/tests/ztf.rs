@@ -1,14 +1,14 @@
-//! Stage 10b oracle tests for ZTF: Rust port (formats.ztf on) vs all-formats C++ (`zucchini-sys-all`).
+//! Stage 10b/10d oracle tests for ZTF: Rust port (formats.ztf on) vs all-formats C++ (`zucchini-sys-all`).
 //!
-//! The verified dispatcher does not know ZTF yet (10d): Rust generation uses
-//! `generate_patch_with_uncertified` and Rust apply is `apply_unverified`. The ZTF documents are
-//! synthesized (see `Doc`): lines of text with absolute / relative references of every pool and
-//! digit count, mutated between old and new by editing text, inserting / deleting lines (so
-//! references shift), retargeting and retyping references.
+//! Since 10d the verified dispatcher knows ZTF: `zucchini::apply` (verified) applies C++- and
+//! Rust-generated ZTF patches and `generate_patch_with` (certified) no longer falls back to a raw
+//! patch. The ZTF documents are synthesized (see `Doc`): lines of text with absolute / relative
+//! references of every pool and digit count, mutated between old and new by editing text,
+//! inserting / deleting lines (so references shift), retargeting and retyping references.
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use zucchini::disasm::ztf::{DisassemblerZtf, NUM_TYPES};
+use zucchini::disasm::ztf::{NUM_TYPES, UnverifiedZtf as DisassemblerZtf};
 use zucchini::patch::reader::EnsemblePatchReader;
 use zucchini::types::ExecutableType;
 use zucchini::{Formats, GenerateOptions, apply_unverified, generate_patch_with_uncertified};
@@ -328,10 +328,12 @@ fn check_pair(name: &str, old: &[u8], new: &[u8]) -> usize {
     assert_eq!(cpp_apply(old, &rust).unwrap(), new, "{name}: C++ apply of Rust patch");
     assert_eq!(apply_unverified(old, &cpp).unwrap(), new, "{name}: Rust apply of C++ patch");
     let z = ztf_elements(&cpp);
-    if z > 0 {
-        // The verified dispatcher does not support ZTF until 10d.
-        assert!(zucchini::apply(old, &cpp).is_err(), "{name}: verified apply unexpectedly accepted ZTF");
-    }
+    // The verified apply handles ZTF: C++-generated and Rust-generated patches.
+    assert_eq!(zucchini::apply(old, &cpp).unwrap(), new, "{name}: verified apply of C++ patch");
+    assert_eq!(zucchini::apply(old, &rust).unwrap(), new, "{name}: verified apply of Rust patch");
+    // Certified generation does not fall back any more.
+    let certified = zucchini::generate_patch_with(old, new, &ZTF).unwrap_or_else(|e| panic!("{name}: certified gen failed: {e:?}"));
+    assert!(certified == rust, "{name}: certified patch differs from the uncertified candidate");
     z
 }
 
@@ -532,20 +534,24 @@ fn ztf_composites_identical() {
 }
 
 #[test]
-fn ztf_generate_patch_with_falls_back_to_certified_raw() {
+fn ztf_generate_patch_with_certifies_ztf_patches() {
     let mut rng = Rng::new(31337);
     let a = rand_doc(&mut rng, 80, 40, false, false);
     let b = mutate(&a, &mut rng, 20);
     let (o, n) = (a.render(), b.render());
     let uncertified = generate_patch_with_uncertified(&o, &n, &ZTF).unwrap();
     assert!(ztf_elements(&uncertified) > 0);
+    // 10d: no fallback to a raw patch; the certified patch IS the candidate.
     let certified = zucchini::generate_patch_with(&o, &n, &ZTF).unwrap();
-    assert_eq!(ztf_elements(&certified), 0, "certified patch must not contain ZTF elements yet");
+    assert!(ztf_elements(&certified) > 0, "certified patch must contain ZTF elements");
+    assert!(certified == uncertified, "certified patch must equal the uncertified candidate");
     assert_eq!(zucchini::apply(&o, &certified).unwrap(), n);
+    assert_eq!(cpp_apply(&o, &certified).unwrap(), n);
     // Default formats never produce a ZTF element.
     let p = generate_patch_with_uncertified(&o, &n, &GenerateOptions::default()).unwrap();
     assert_eq!(ztf_elements(&p), 0);
     assert_eq!(p, cpp_generate(&o, &n, true).unwrap());
+    assert_eq!(zucchini::generate_patch_with(&o, &n, &GenerateOptions::default()).unwrap(), p);
 }
 
 // ---------- hostile patches ----------
@@ -635,6 +641,12 @@ fn ztf_hostile_patches_agree() {
                 }
                 Err(e) => Err(e),
             };
+            // The verified apply must agree with the unverified one.
+            match (&rust, zucchini::apply(&old, &m)) {
+                (Ok(a), Ok(b)) if *a == b => {}
+                (Err(_), Err(_)) => {}
+                (r, v) => bad.push(format!("{name} case {k}: verified apply disagrees (unverified ok={}, verified ok={})", r.is_ok(), v.is_ok())),
+            }
             let cpp = worker.apply(&old, &m);
             let label = format!("{name} case {k}");
             match (&rust, cpp) {
@@ -679,6 +691,11 @@ fn ztf_hostile_old_images_agree() {
             p[12..16].copy_from_slice(&zucchini::crc32::calculate_crc32(&o).to_le_bytes());
             cases += 1;
             let rust = apply_unverified(&o, &p);
+            match (&rust, zucchini::apply(&o, &p)) {
+                (Ok(a), Ok(b)) if *a == b => {}
+                (Err(_), Err(_)) => {}
+                (r, v) => bad.push(format!("{name} case {k}: verified apply disagrees (unverified ok={}, verified ok={})", r.is_ok(), v.is_ok())),
+            }
             let cpp = worker.apply(&o, &p);
             let label = format!("{name} case {k}");
             match (&rust, cpp) {

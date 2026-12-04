@@ -31,23 +31,13 @@ impl Formats {
 /// Detect a DEX image at the start of `image`; returns its `size()` (C++
 /// `DisassemblerDex::QuickDetect` + parse).
 fn detect_dex(image: &[u8], min_program_size: usize) -> Option<(ExecutableType, usize)> {
-    use crate::disasm::dex::DisassemblerDex;
-    if !DisassemblerDex::quick_detect(image) {
-        return None;
-    }
-    let d = DisassemblerDex::parse(image)?;
-    if d.size() >= min_program_size { Some((ExecutableType::Dex, d.size())) } else { None }
+    crate::disasm::dex_verified::detect_dex(image, min_program_size)
 }
 
 /// Detect a ZTF image at the start of `image` (C++ `DisassemblerZtf::QuickDetect` + parse +
 /// `size() >= kMinProgramSize`); returns its `size()` (end of the footer).
 fn detect_ztf(image: &[u8], min_program_size: usize) -> Option<(ExecutableType, usize)> {
-    use crate::disasm::ztf::DisassemblerZtf;
-    if !DisassemblerZtf::quick_detect(image) {
-        return None;
-    }
-    let d = DisassemblerZtf::parse(image)?;
-    if d.size() >= min_program_size { Some((ExecutableType::Ztf, d.size())) } else { None }
+    crate::disasm::ztf_verified::detect_ztf(image, min_program_size)
 }
 
 /// Tries every enabled disassembler on `image` in C++ order (Win32 x86, x64, ELF x86, x64,

@@ -127,8 +127,12 @@ pub enum ReferenceWriter {
     ArmImmd26(Rel32WriterArm<AddrTraitsImmd26>),
     /// DEX writers (stage 10c).
     Dex(super::dex::DexWriter),
+    /// Writer of the verified DEX disassembler (the one used by `Disassembler`).
+    DexVerified(super::dex_verified::VerifiedDexWriter),
     /// ZTF writers (stage 10b).
     Ztf(super::ztf::ZtfWriter),
+    /// Writer of the verified ZTF disassembler (the one used by `Disassembler`).
+    ZtfVerified(super::ztf_verified::VerifiedZtfWriter),
 }
 
 impl ReferenceWriter {
@@ -153,7 +157,9 @@ impl ReferenceWriter {
             ReferenceWriter::ArmImmd19(w) => w.put_next(image, r),
             ReferenceWriter::ArmImmd26(w) => w.put_next(image, r),
             ReferenceWriter::Dex(w) => w.put_next(image, r),
+            ReferenceWriter::DexVerified(w) => w.put_next(image, r),
             ReferenceWriter::Ztf(w) => w.put_next(image, r),
+            ReferenceWriter::ZtfVerified(w) => w.put_next(image, r),
         }
     }
 }
