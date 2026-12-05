@@ -29,10 +29,14 @@ Patch application (`zucchini::apply`, hence `zucchini -apply`) runs the Verus-ve
 - **T2 Integrity.** A successful result has exactly the size and CRC32 named in the patch header.
 - **T3 Functional correctness.** The result and failure status equal the specification `apply_spec`, which
   transliterates C++ `ApplyBuffer` / `ApplyReferencesCorrection`.
-- **T4 Certified generation.** Every patch returned by `zucchini::generate_patch*` (hence `zucchini -gen`)
-  for non-empty inputs of at most 4 GiB satisfies `apply_spec(old, patch) == Ok(new)`. The unverified
-  generator's candidate is checked with the verified applier; if it does not reproduce `new`, a proven
-  literal patch is returned instead.
+- **T4 Certified, total generation.** For non-empty inputs of at most 4 GiB, `zucchini::generate_patch*`
+  (hence `zucchini -gen`) always returns a patch satisfying `apply_spec(old, patch) == Ok(new)`. The
+  unverified generator's candidate is checked with the verified applier; if it does not reproduce `new`,
+  or the generator returns an error or panics, a proven literal patch is returned instead. Only
+  non-termination or out-of-memory in the generator can prevent a result.
+- **Round trip.** `certify::roundtrip` combines T3 and T4 as one verified function: for all such `old`,
+  `new` and any untrusted candidate, `apply(old, certified patch) == Ok(new)`. See
+  [`docs/PHASE11.md`](docs/PHASE11.md).
 
 Not proven: which references a disassembler finds, and the generator's heuristics. Both are checked by
 differential tests against C++ (below). For executable elements `apply_spec` refers to the disassemblers

@@ -3,11 +3,12 @@
 
 use vstd::prelude::*;
 
-use crate::apply::apply_verified;
+use crate::apply::{apply, apply_verified};
 use crate::disasm_model::Disasm;
 use crate::literal::literal_patch;
+use crate::apply_spec::Status;
 #[cfg(verus_keep_ghost)]
-use crate::apply_spec::{apply_spec, Status};
+use crate::apply_spec::apply_spec;
 
 verus! {
 
@@ -74,6 +75,41 @@ pub fn certify_patch(old: &[u8], new: &[u8], candidate: Vec<u8>) -> (r: Vec<u8>)
         apply_spec(old@, r@) == Ok::<Seq<u8>, Status>(new@),
 {
     certify::<crate::dispatch::VerifiedDisassembler>(old, new, candidate)
+}
+
+/// Verified entry point with the size check inside verified code. Returns
+/// `Some` exactly when both files are non-empty and at most `u32::MAX` bytes;
+/// the patch then applies to exactly `new` (T4). `candidate` is untrusted;
+/// `None` yields the literal patch.
+#[allow(clippy::len_zero)]
+pub fn certified_patch(old: &[u8], new: &[u8], candidate: Option<Vec<u8>>) -> (r: Option<Vec<u8>>)
+    ensures
+        r is Some <==> (0 < old@.len() <= 0xFFFF_FFFF && 0 < new@.len() <= 0xFFFF_FFFF),
+        r is Some ==> apply_spec(old@, r->Some_0@) == Ok::<Seq<u8>, Status>(new@),
+{
+    if old.len() == 0 || new.len() == 0 || old.len() > 0xFFFF_FFFF || new.len() > 0xFFFF_FFFF {
+        return None;
+    }
+    match candidate {
+        Some(c) => Some(certify_patch(old, new, c)),
+        None => Some(literal_patch(old, new)),
+    }
+}
+
+/// Round trip: for all `old`, `new` (non-empty, at most 4 GiB) and any
+/// untrusted `candidate`, `apply(old, certified patch) == Ok(new)`.
+pub fn roundtrip(old: &[u8], new: &[u8], candidate: Option<Vec<u8>>) -> (r: Result<Vec<u8>, Status>)
+    requires
+        0 < old@.len() <= 0xFFFF_FFFF,
+        0 < new@.len() <= 0xFFFF_FFFF,
+    ensures
+        r is Ok && r->Ok_0@ == new@,
+{
+    let p = certified_patch(old, new, candidate);
+    match p {
+        Some(patch) => apply(old, &patch),
+        None => Err(Status::Fatal),
+    }
 }
 
 } // verus!

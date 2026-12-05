@@ -45,15 +45,50 @@ pub fn apply(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
 /// returned. Empty files cannot be expressed in patch format 2.0 (a C++
 /// limitation), so for them the uncertified candidate is returned as is.
 pub fn generate_raw_patch(old: &[u8], new: &[u8]) -> Result<Vec<u8>, Error> {
-    let candidate = generate_raw_patch_uncertified(old, new)?;
-    let certifiable = !old.is_empty()
+    generate_total(old, new, || generate_raw_patch_uncertified(old, new), None::<fn() -> Result<Vec<u8>, Error>>)
+}
+
+/// Runs a candidate generator; a panic yields `None`.
+fn run_guarded<F: FnOnce() -> Result<Vec<u8>, Error>>(f: F) -> Option<Result<Vec<u8>, Error>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).ok()
+}
+
+/// Total generation (Phase 11, `docs/PHASE11.md`). `primary` is the untrusted
+/// generator, `fallback` (if any) the raw generator tried when `primary`
+/// fails. An `Err` or panic yields no candidate; the verified
+/// `certified_patch` then returns a proven patch whenever both files are
+/// non-empty and at most `u32::MAX` bytes. Otherwise the uncertified
+/// outcome (candidate or error) is returned as is.
+#[doc(hidden)]
+pub fn generate_total<P, Q>(old: &[u8], new: &[u8], primary: P, fallback: Option<Q>) -> Result<Vec<u8>, Error>
+where
+    P: FnOnce() -> Result<Vec<u8>, Error>,
+    Q: FnOnce() -> Result<Vec<u8>, Error>,
+{
+    let mut outcome = run_guarded(primary);
+    if let (false, Some(fb)) = (matches!(outcome, Some(Ok(_))), fallback) {
+        let second = run_guarded(fb);
+        if second.is_some() {
+            outcome = second;
+        }
+    }
+    // This size test only decides whether the (possibly huge) candidate is
+    // moved into the verified function or kept for the uncertified return;
+    // `certified_patch` makes the authoritative decision.
+    let likely = !old.is_empty()
         && !new.is_empty()
         && u32::try_from(old.len()).is_ok()
         && u32::try_from(new.len()).is_ok();
-    if certifiable {
-        Ok(zucchini_verified::certify::certify_patch(old, new, candidate))
-    } else {
-        Ok(candidate)
+    let (candidate, kept) = match outcome {
+        Some(Ok(c)) if likely => (Some(c), None),
+        other => (None, other),
+    };
+    match zucchini_verified::certify::certified_patch(old, new, candidate) {
+        Some(p) => Ok(p),
+        None => match kept {
+            Some(r) => r,
+            None => Err(Error::new(Status::Fatal, "patch generation failed")),
+        },
     }
 }
 
@@ -113,22 +148,9 @@ pub struct GenerateOptions {
 /// reproduce `new`, otherwise the uncertified candidate is returned. A
 /// non-raw candidate that fails to generate falls back to the raw patch.
 pub fn generate_patch_with(old: &[u8], new: &[u8], opts: &GenerateOptions) -> Result<Vec<u8>, Error> {
-    let candidate = generate_patch_with_uncertified(old, new, opts);
     let imposed = opts.imposed_matches.as_deref().is_some_and(|s| !s.is_empty());
-    let candidate = match candidate {
-        Ok(c) => c,
-        Err(_) if !opts.raw || imposed => return generate_raw_patch(old, new),
-        Err(e) => return Err(e),
-    };
-    let certifiable = !old.is_empty()
-        && !new.is_empty()
-        && u32::try_from(old.len()).is_ok()
-        && u32::try_from(new.len()).is_ok();
-    if certifiable {
-        Ok(zucchini_verified::certify::certify_patch(old, new, candidate))
-    } else {
-        Ok(candidate)
-    }
+    let fallback = if !opts.raw || imposed { Some(|| generate_raw_patch_uncertified(old, new)) } else { None };
+    generate_total(old, new, || generate_patch_with_uncertified(old, new, opts), fallback)
 }
 
 /// [`generate_patch_with`] without certification. Used by differential tests.
