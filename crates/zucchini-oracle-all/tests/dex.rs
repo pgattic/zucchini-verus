@@ -377,7 +377,7 @@ struct Worker {
 
 impl Worker {
     fn spawn() -> Worker {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_cpp-apply-worker"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cpp-apply-worker-all"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

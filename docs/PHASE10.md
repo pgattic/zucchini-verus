@@ -81,7 +81,7 @@ every supported type. Only detection is gated. Default behaviour is unchanged (a
   with sha256 = the Cargo.lock checksum `26631e07...`; unpacked into `zucchiniSysSrc`; the devShell exports
   `ZUCCHINI_SYS_ALL_CHROMIUM_DIR=<src>/zucchini-sys-0.1.1/chromium`.
 - `crates/zucchini-oracle-all`: `cpp_generate`, `cpp_generate_with`, `cpp_apply`, `cpp_apply_limited`, bin
-  `cpp-apply-worker` (for 10b/10c hostile tests), same API as `zucchini-oracle`. Never depend on both oracle
+  `cpp-apply-worker-all` (distinct name: both oracle crates share `target/debug/`) (for 10b/10c hostile tests), same API as `zucchini-oracle`. Never depend on both oracle
   crates from one package: both archives define `zucc_*` and the Chromium symbols (the two crates are separate
   packages with separate test binaries, `cargo test --workspace` builds them independently; verified no link clash).
 - Tests `crates/zucchini-oracle-all/tests/baseline.rs`: Rust gen with every `Formats` combination is byte-identical to
@@ -295,7 +295,7 @@ digit limits 9/10, 99/100, 998/999 lines, line length 999/1000):
 - `ztf_generate_patch_with_falls_back_to_certified_raw`: `generate_patch_with(formats.ztf)` yields a patch without ZTF
   elements which the verified `apply` reproduces; default formats equal the C++ raw patch; verified `apply` of a ZTF patch
   is `Err` until 10d (asserted in `check_pair`).
-- Hostile: 6000 bit-flipped / byte-changed C++ patches (12000 old-image corruptions) via `cpp-apply-worker`: Rust and C++ agree
+- Hostile: 6000 bit-flipped / byte-changed C++ patches (12000 old-image corruptions) via `cpp-apply-worker-all`: Rust and C++ agree
   on status and output on every case (1695 / 304 both-ok, 1007 / 5696 both-err, no C++ crash).
 Fixes needed: none, the port matched C++ on the first full run. (Mutation check: breaking the `-0` rule makes the pairs test fail.)
 

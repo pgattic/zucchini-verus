@@ -564,7 +564,7 @@ struct Worker {
 
 impl Worker {
     fn spawn() -> Worker {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_cpp-apply-worker")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_cpp-apply-worker-all")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         Worker { child, stdin, stdout }
