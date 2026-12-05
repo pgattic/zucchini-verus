@@ -3,6 +3,10 @@
 A Rust port of Chromium's [Zucchini](https://chromium.googlesource.com/chromium/src/+/main/components/zucchini/)
 binary patcher, structured so the core library can later be verified with Verus.
 
+This is an independent reimplementation. It is not affiliated with, endorsed by or supported by Google or
+the Chromium project. "Chromium" and "Zucchini" refer to the original C++ implementation, used here as the
+reference for behaviour and patch format compatibility.
+
 ## Status
 
 Phase 0:
