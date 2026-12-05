@@ -134,8 +134,9 @@ and real-world DEX files). See `docs/PHASE10.md`.
 ## License
 
 BSD-3-Clause, see [`LICENSE`](LICENSE). This is a port of Chromium code, which is BSD-3-Clause licensed; the
-Chromium copyright notice is kept in `LICENSE`. A reference copy of the original C++ sources, used for porting and
-testing, lives under `reference/chromium-zucchini/` with its original license.
+Chromium copyright notice is kept in `LICENSE`. The C++ reference used for porting and testing is not stored in this
+repository: it is the Chromium tree bundled in `zucchini-sys` 0.1.1, fetched and checksum-pinned by `flake.nix`, exposed as
+`$ZUCCHINI_REFERENCE_DIR` and symlinked at `reference/chromium-zucchini/` by the dev shell. It keeps its original license.
 
 Test fixtures that are not part of this repository (Linux binaries from nixpkgs, Android apps from F-Droid) are
 downloaded by `flake.nix` at development time and keep their own licenses.

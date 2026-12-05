@@ -407,6 +407,6 @@ fn random_bytes_and_other_formats() {
         }
         check_image(&format!("random {i}"), &img, &mut rng);
     }
-    let setup = std::fs::read(format!("{}/../../reference/chromium-zucchini/testdata/setup1.exe", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let setup = std::fs::read(format!("{}/testdata/setup1.exe", std::env::var("ZUCCHINI_REFERENCE_DIR").expect("ZUCCHINI_REFERENCE_DIR is unset: run through `nix develop`"))).unwrap();
     check_image("setup1.exe", &setup[..20000], &mut rng);
 }

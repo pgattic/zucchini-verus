@@ -1,6 +1,9 @@
 # Porting notes: Chromium Zucchini -> Rust
 
-Reference C++ lives in `reference/chromium-zucchini/` (BSD-3, Chromium authors).
+The C++ reference is the Chromium tree bundled in `zucchini-sys` 0.1.1, fetched and checksum-pinned by `flake.nix`,
+exposed as `$ZUCCHINI_REFERENCE_DIR` and symlinked at `reference/chromium-zucchini/` by the dev shell; it is not stored in this
+repository (BSD-3, Chromium authors). Chromium revision: 32586b65 (the pin of zucchini-sys 0.1.1; short hash, taken from the
+zucchini-rs docs/chromium.md on main).
 Read the matching C++ file before porting any module. This file records the
 decisions and the non-obvious C++ semantics that a faithful port must keep.
 

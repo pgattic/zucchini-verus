@@ -45,7 +45,7 @@ fn elf_file(rel: &str) -> Option<Vec<u8>> {
 }
 
 fn testdata(name: &str) -> Vec<u8> {
-    let p = format!("{}/../../reference/chromium-zucchini/testdata/{name}", env!("CARGO_MANIFEST_DIR"));
+    let p = format!("{}/testdata/{name}", std::env::var("ZUCCHINI_REFERENCE_DIR").expect("ZUCCHINI_REFERENCE_DIR is unset: run through `nix develop`"));
     std::fs::read(&p).unwrap_or_else(|e| panic!("{p}: {e}"))
 }
 

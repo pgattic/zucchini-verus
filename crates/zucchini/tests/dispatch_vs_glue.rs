@@ -135,7 +135,7 @@ fn exe_constants_match() {
 
 #[test]
 fn pe_testdata() {
-    let dir = format!("{}/../../reference/chromium-zucchini/testdata", env!("CARGO_MANIFEST_DIR"));
+    let dir = format!("{}/testdata", std::env::var("ZUCCHINI_REFERENCE_DIR").expect("ZUCCHINI_REFERENCE_DIR is unset: run through `nix develop`"));
     let mut n = 0;
     for name in ["setup1.exe", "setup2.exe", "chrome64_1.exe", "chrome64_2.exe"] {
         if let Ok(img) = std::fs::read(format!("{dir}/{name}")) {

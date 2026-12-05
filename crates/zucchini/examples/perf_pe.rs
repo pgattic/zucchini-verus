@@ -9,7 +9,7 @@ fn med(mut v: Vec<f64>) -> f64 {
 }
 
 fn main() {
-    let d = format!("{}/../../reference/chromium-zucchini/testdata", env!("CARGO_MANIFEST_DIR"));
+    let d = format!("{}/testdata", std::env::var("ZUCCHINI_REFERENCE_DIR").expect("ZUCCHINI_REFERENCE_DIR is unset: run through `nix develop`"));
     for (a, b) in [("setup1.exe", "setup2.exe"), ("chrome64_1.exe", "chrome64_2.exe")] {
         let old = std::fs::read(format!("{d}/{a}")).unwrap();
         let new = std::fs::read(format!("{d}/{b}")).unwrap();

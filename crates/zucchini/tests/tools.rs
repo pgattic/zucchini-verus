@@ -11,10 +11,12 @@ use zucchini::tools;
 use zucchini::types::{Element, ExecutableType};
 use zucchini::{GenerateOptions, Status};
 
-const TESTDATA: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../reference/chromium-zucchini/testdata");
+fn testdata() -> String {
+    format!("{}/testdata", std::env::var("ZUCCHINI_REFERENCE_DIR").expect("ZUCCHINI_REFERENCE_DIR is unset: run through `nix develop`"))
+}
 
 fn pe(name: &str) -> Vec<u8> {
-    std::fs::read(format!("{TESTDATA}/{name}")).unwrap()
+    std::fs::read(format!("{}/{name}", testdata())).unwrap()
 }
 
 fn elf_file(rel: &str) -> Option<Vec<u8>> {

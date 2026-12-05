@@ -64,6 +64,8 @@
           mkdir $out
           tar -xzf ${zucchiniSysCrate} -C $out
         '';
+        # Pinned C++ Zucchini tree: the same sources the oracles build from.
+        zucchiniReference = "${zucchiniSysSrc}/zucchini-sys-0.1.1/chromium/components/zucchini";
 
         # DEX fixtures (Phase 10). Assembled test sources and real-world APK classes.dex pairs.
         # smali assembler: the one bundled in apktool (`apktool b` on a one-file project; the jar
@@ -72,7 +74,7 @@
           { nativeBuildInputs = [ pkgs.apktool pkgs.unzip ]; } ''
           export HOME=$TMPDIR
           mkdir -p $out
-          for f in ${./reference/chromium-zucchini/testdata}/*.smali; do
+          for f in ${zucchiniReference}/testdata/*.smali; do
             n=$(basename "$f" .smali)
             p=$TMPDIR/proj-$n
             mkdir -p "$p/smali"
@@ -149,6 +151,13 @@
           ZUCCHINI_DEX_TESTDATA = "${dexTestdata}";
           # Chromium tree for crates/zucchini-sys-all (all-formats C++ oracle).
           ZUCCHINI_SYS_ALL_CHROMIUM_DIR = "${zucchiniSysSrc}/zucchini-sys-0.1.1/chromium";
+          # C++ Zucchini tree (the zucchini-sys pin): testdata and sources to read.
+          ZUCCHINI_REFERENCE_DIR = zucchiniReference;
+          shellHook = ''
+            if [ ! -e reference/chromium-zucchini ] || [ -L reference/chromium-zucchini ]; then
+              mkdir -p reference 2>/dev/null && ln -sfn "$ZUCCHINI_REFERENCE_DIR" reference/chromium-zucchini 2>/dev/null || true
+            fi
+          '';
         };
       });
 }

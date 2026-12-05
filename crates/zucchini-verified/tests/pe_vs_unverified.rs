@@ -44,7 +44,7 @@ impl Rng {
 const FILES: [&str; 4] = ["setup1.exe", "setup2.exe", "chrome64_1.exe", "chrome64_2.exe"];
 
 fn load(name: &str) -> Vec<u8> {
-    let p = format!("{}/../../reference/chromium-zucchini/testdata/{}", env!("CARGO_MANIFEST_DIR"), name);
+    let p = format!("{}/testdata/{}", std::env::var("ZUCCHINI_REFERENCE_DIR").expect("ZUCCHINI_REFERENCE_DIR is unset: run through `nix develop`"), name);
     std::fs::read(p).unwrap()
 }
 
