@@ -40,7 +40,7 @@ clippy, full test suite and CI green.
 
 ## Status
 
-12a and 12b are done; 12c (shared verified helpers) was not attempted. `crates/zucchini-verified/src` is untouched.
+12a and 12b are done. 12c (shared verified helpers) was surveyed and deliberately not refactored (see 12c below); `crates/zucchini-verified/src` is untouched.
 
 ### Removed
 - `crates/zucchini/src/disasm/`: `win32.rs`, `elf.rs`, `elf_arm.rs`, `dex.rs` (+ `dex/tests.rs`), `ztf.rs` (+ `ztf/tests.rs`),
@@ -78,8 +78,10 @@ clippy, full test suite and CI green.
   identity), mutated and truncated PEs (same mutators/seeds), random translator units; properties: totality, sizes and
   reference bodies in bounds, writers touch only their reference.
 - `{win32,elf,elf_arm,dex,ztf}_verified_vs_unverified.rs` -> `zucchini/tests/hostile_images.rs` (mutated/truncated PE,
-  ELF x86/x64/ARM fixtures, ZTF documents; same properties). DEX hostile images are only covered by the C++ comparison in
-  `zucchini-oracle-all/tests/dex.rs` (the DEX fixtures are only available there).
+  ELF x86/x64/ARM fixtures, ZTF documents, DEX; same properties). The DEX part (synthetic image, all
+  `$ZUCCHINI_DEX_TESTDATA` fixtures, truncations, zone-targeted and try/catch/LEB128 mutants; same seeds and case counts)
+  adds verified-only checks of detection vs parsing and of writers on random reference streams (frame check). The old
+  instruction-table equality has no unverified side; `dex_unit.rs` pins fixed opcode-table expectations instead.
 - `parser_vs_unverified.rs` -> `parser_hostile.rs` (same generators; accepted patches must satisfy the format invariants).
 - `zucchini/tests/verified_exec.rs` -> same file, mutated patches and hostile old images, now checking totality, the T2
   size/CRC property and determinism; the C++ comparison of the same kind of inputs is in the oracle crates.
@@ -116,3 +118,30 @@ clippy, full test suite and CI green.
 | zucchini-oracle-all | 168 | 168 | 1433 | 1405 |
 | zucchini-sys-all | 109 | 109 | 0 | 0 |
 | zucchini-verified | 18702 | 18702 | 4346 | 3771 |
+
+### 12c
+
+Decision: **not refactored.** `crates/zucchini-verified/src` is unchanged. The realistic saving from low-risk
+candidates is about 100-150 lines (0.5-0.8% of the 18,702 lines), far below the ~500 threshold.
+
+Baseline (clean build, `cargo clean -p zucchini-verified` first): `932 verified, 0 errors`, 13.3 s wall for
+`cargo verus verify -p zucchini-verified` (the "~17 s" in the plan is stale). Source: 18,702 lines in 45 files; the
+largest are `patch_spec.rs` 985, `patch.rs` 935, `offset_mapper.rs` 934, `arm/utils.rs` 902, `apply_guards.rs` 867.
+
+Survey:
+
+| Pattern | Locations | Est. saving | Risk | Done |
+|---|---|---|---|---|
+| LE readers `read_u16/32/64` | already one copy in `pe/type_win_pe.rs`, reused by ELF, DEX, PE; `buffer_source.rs` `get_u16_le/get_u32_le` is a cursor, different contract | 0 (already shared) | - | n/a |
+| LE byte stores with "only `[loc, loc+w)` changes" ensures | `arm/utils.rs` `store_u16/u32`, `dex/writer.rs` `write_u16/u32`, `pe/rel32_utils.rs` `put_next`, `pe/reloc_win32.rs` `put_next`, `pe/abs32_utils.rs` `write` | ~40-60 (shared helper replaces ~8 lines per site but adds ~30) | Medium: ensures differ (`bool` vs `Result`, `u32` vs `usize` location, `!r ==> unchanged`), each call site's frame proof relies on the exact quantifier trigger | no |
+| libstdc++ `upper_bound`/`lower_bound` loops | `pe/mod.rs` (u32 slice, 2 fns), `elf/reloc_elf.rs` `upper_bound_dims`, `elf/disassembler_elf.rs` ~141, `target_pool.rs` `lower_bound`, `offset_mapper.rs` `upper_bound` | ~40; each loop has a different element type and different sorted-ness spec (the latter two carry full `lower_bound_spec`/`upper_bound_spec` proofs) | Medium-high: a generic version needs a closure/`spec_fn` predicate, which Verus handles poorly and slows | no |
+| Reference reader/writer scaffolding | `pe/{abs32,rel32,reloc_win32}_utils`, `arm/rel32_utils`, `elf/reloc_elf`, `dex/readers`, `ztf/disassembler_ztf` | ~0: each `next()`/`put_next()` has format-specific spec, invariants and `View`; the common part is a few lines of struct plumbing | High (Verus has no traits-with-specs reuse that would not need per-impl proofs) | no |
+| Translator (`offset_to_rva`, `rva_to_offset`) | single implementation in `pe/address_translator.rs`, used by PE/ELF/ARM | 0 | - | n/a |
+| Bounds/range lemmas | no duplicate lemma names; the only repeated `lemma_` stem is `lemma_total_order` (once per type, different orders) | ~0 | - | n/a |
+| Duplicated spec fns | `le_u16/le_u32` in `buffer_source.rs` only; format modules reuse `refs_spec.rs` | ~0 | - | n/a |
+
+Total of everything above, including the medium-risk items, is under about 150 lines. No trivially safe dedup was
+found that is worth a proof-churn risk, so nothing was changed.
+
+After: identical (no code change): 18,702 lines, `932 verified, 0 errors`, ~13.3 s. Trusted base unchanged
+(`grep -rlE "assume|admit|external_body|no_decreases"` prints only `disasm_link.rs`).
