@@ -395,11 +395,14 @@ fn run_hostile_patches(tag: &str, bases_in: &[Base<'_>], seed: u64, per_base: us
                 }
             }
             cases += 1;
-            let Ok(reader) = zucchini::patch::reader::EnsemblePatchReader::new(&m) else { continue };
-            let rust = match zucchini::apply::apply_buffer_unchecked(old, &reader) {
+            let unchecked = zucchini::apply::apply_without_new_check(old, &m);
+            if matches!(&unchecked, Err(e) if e.status.code() == 4) {
+                continue; // PatchReadError: the parser rejects
+            }
+            let rust = match unchecked {
                 Ok(out) => {
                     m[20..24].copy_from_slice(&zucchini::crc32::calculate_crc32(&out).to_le_bytes());
-                    zucchini::apply_unverified(old, &m)
+                    zucchini::apply(old, &m)
                 }
                 Err(e) => Err(e),
             };
@@ -448,7 +451,7 @@ fn run_hostile_old_images(tag: &str, bases: &[Base<'_>], seed: u64, per_base: us
             let mut p = patch.clone();
             p[12..16].copy_from_slice(&zucchini::crc32::calculate_crc32(&o).to_le_bytes());
             cases += 1;
-            let rust = zucchini::apply_unverified(&o, &p);
+            let rust = zucchini::apply(&o, &p);
             let cpp = worker.apply(&o, &p);
             let label = format!("{name} case {k}");
             match (&rust, cpp) {

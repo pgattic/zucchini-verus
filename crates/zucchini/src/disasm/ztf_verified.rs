@@ -1,8 +1,6 @@
 //! `DisassemblerZtf` backed by the Verus-verified implementation
 //! `zucchini_verified::ztf` (Phase 10d, `docs/PHASE10.md`). A thin adapter:
 //! types are mapped (`ExecutableType`, `TypeTag`, `Error`) and nothing else.
-//! The unverified port in `ztf.rs` (`UnverifiedZtf`) is only a differential
-//! reference.
 
 use zucchini_verified::ztf::disassembler_ztf as v;
 

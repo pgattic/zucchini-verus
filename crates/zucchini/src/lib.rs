@@ -1,6 +1,6 @@
 //! Rust port of Chromium's Zucchini binary patcher.
 //!
-//! The public entry points (`apply_buffer`, `generate_buffer_raw`,
+//! The public entry points (`apply`, `generate_buffer_raw`,
 //! `generate_buffer`) are added in later stages.
 
 #![forbid(unsafe_code)]
@@ -21,7 +21,6 @@ pub mod tools;
 pub mod types;
 pub mod varint;
 
-pub use apply::apply_buffer;
 pub use r#gen::{generate_buffer, generate_buffer_raw};
 pub use element_detection::Formats;
 pub use status::{Error, Status};
@@ -29,8 +28,7 @@ pub use status::{Error, Status};
 /// Applies the serialized `patch` to `old`, returning the new image, through the
 /// formally verified applier for every patch; see `apply`.
 /// Patch parse failures are reported as `PatchReadError`. The patch bytes go
-/// straight to the verified parser; the unverified `EnsemblePatchReader` is not
-/// run on this path.
+/// straight to the verified parser.
 pub fn apply(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
     apply::apply_verified(old, patch)
 }
@@ -100,14 +98,6 @@ pub fn generate_raw_patch_uncertified(old: &[u8], new: &[u8]) -> Result<Vec<u8>,
     let mut out = Vec::with_capacity(writer.serialized_size());
     writer.serialize_into(&mut out)?;
     Ok(out)
-}
-
-/// Like `apply` but always uses the unverified port of `zucchini_apply.cc`.
-/// Reference implementation for the differential tests of the verified apply.
-#[doc(hidden)]
-pub fn apply_unverified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
-    let reader = patch::reader::EnsemblePatchReader::new(patch)?;
-    apply::apply_buffer_unverified(old, &reader)
 }
 
 /// Generates a serialized default (non-raw) patch from `old` to `new`: PE

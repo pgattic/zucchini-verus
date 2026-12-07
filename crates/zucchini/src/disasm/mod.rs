@@ -1,40 +1,77 @@
 //! Port of `disassembler.h`, without trait objects: an enum over the
-//! supported disassemblers.
+//! supported disassemblers. Every disassembler is a thin adapter over its
+//! Verus-verified implementation in `zucchini-verified`.
 
-pub mod abs32_utils;
-pub mod arm_utils;
-pub mod address_translator;
-#[doc(hidden)]
-pub mod dex;
 pub mod dex_verified;
-pub mod elf;
-pub mod elf_arm;
 pub mod elf_verified;
 pub mod noop;
-pub mod rel32_finder;
-pub mod rel32_finder_arm;
-pub mod rel32_utils;
-pub mod rel32_utils_arm;
-pub mod reloc_elf;
-pub mod reloc_win32;
-pub mod type_dex;
-pub mod type_elf;
-pub mod type_win_pe;
-pub mod type_ztf;
-pub mod win32;
 pub mod win32_verified;
-pub mod ztf;
 pub mod ztf_verified;
 
-use crate::status::Error;
+use crate::status::{Error, Status};
 use crate::types::{ExecutableType, Offset, PoolTag, Reference, TypeTag};
 
 pub use elf_verified::{detect_elf, DisassemblerElfAArch32, DisassemblerElfAArch64, DisassemblerElfX64, DisassemblerElfX86};
-
-pub use rel32_utils_arm::ReferenceMixer;
 pub use noop::NoOpDisassembler;
-pub use win32::ReferenceWriter;
 pub use win32_verified::{detect_win32, quick_detect_win32, DisassemblerWin32};
+
+/// The bytes returned by a [`ReferenceMixer`]: `width` bytes (at most 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MixedReference {
+    bytes: [u8; 4],
+    len: usize,
+}
+
+impl MixedReference {
+    /// A mixed reference of `len` (at most 4) bytes.
+    pub fn new(bytes: [u8; 4], len: usize) -> Self {
+        MixedReference { bytes, len: len.min(4) }
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+/// `ReferenceMixer`: produces the reference bytes that would result from
+/// combining the old reference's payload with the new reference's operation
+/// bits.
+pub trait ReferenceMixer {
+    /// `Mix`. `Err` where C++ would read out of bounds.
+    fn mix(&self, src_offset: Offset, dst_offset: Offset) -> Result<MixedReference, Error>;
+}
+
+/// A `ReferenceWriter` (stateful, like the C++ object). `put_next` reports
+/// `Err` where C++ would abort (out-of-bounds writes).
+#[derive(Debug)]
+pub enum ReferenceWriter {
+    /// `EmptyReferenceWriter`.
+    Empty,
+    /// Writer of the verified Win32 disassembler.
+    Win32(win32_verified::VerifiedWin32Writer),
+    /// Writer of the verified ELF disassemblers.
+    ElfVerified(elf_verified::VerifiedElfWriter),
+    /// Writer of the verified DEX disassembler.
+    DexVerified(dex_verified::VerifiedDexWriter),
+    /// Writer of the verified ZTF disassembler.
+    ZtfVerified(ztf_verified::VerifiedZtfWriter),
+}
+
+impl ReferenceWriter {
+    pub fn put_next(&mut self, image: &mut [u8], r: Reference) -> Result<(), Error> {
+        match self {
+            ReferenceWriter::Empty => Ok(()),
+            ReferenceWriter::Win32(w) => w.0.put_next(image, r).map_err(|_| fatal("verified win32 writer: fatal")),
+            ReferenceWriter::ElfVerified(w) => w.0.put_next(image, r).map_err(|_| fatal("verified elf writer: fatal")),
+            ReferenceWriter::DexVerified(w) => w.put_next(image, r),
+            ReferenceWriter::ZtfVerified(w) => w.put_next(image, r),
+        }
+    }
+}
+
+fn fatal(reason: &'static str) -> Error {
+    Error::new(Status::Fatal, reason)
+}
 
 /// Traits of a reference type (`ReferenceTypeTraits`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,57 +260,3 @@ mod tests {
     }
 }
 
-/// libstdc++'s `std::lower_bound` / `std::upper_bound` loop (the `len`/`half`
-/// iteration of `bits/stl_algobase.h` / `bits/stl_algo.h`). `advance(e)` is
-/// `e < x` for `lower_bound` and `!(x < e)` (i.e. `e <= x`) for `upper_bound`.
-/// Unlike `slice::partition_point` this is exactly the C++ algorithm, so the
-/// result is identical to C++ even when `v` is not partitioned (unsorted data
-/// from a malformed file).
-#[inline]
-pub(crate) fn std_partition_point<T>(v: &[T], advance: impl Fn(&T) -> bool) -> usize {
-    let mut first = 0usize;
-    let mut len = v.len();
-    while len > 0 {
-        let half = len / 2;
-        let middle = first + half;
-        if advance(&v[middle]) {
-            first = middle + 1;
-            len = len - half - 1;
-        } else {
-            len = half;
-        }
-    }
-    first
-}
-
-#[cfg(test)]
-mod std_search_tests {
-    use super::std_partition_point;
-
-    /// Same trials and expected hash as `zucchini-verified/tests/pe_search.rs`
-    /// (produced with g++/libstdc++ `std::lower_bound` / `std::upper_bound`).
-    #[test]
-    fn matches_libstdcxx_on_unsorted_input() {
-        let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut next = || {
-            s ^= s << 13;
-            s ^= s >> 7;
-            s ^= s << 17;
-            s
-        };
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for _ in 0..50000 {
-            let n = (next() % 40) as usize;
-            let v: Vec<u32> = (0..n).map(|_| (next() % 12) as u32).collect();
-            let x = (next() % 13) as u32;
-            for r in [
-                std_partition_point(&v, |&e| e < x),
-                std_partition_point(&v, |&e| e <= x),
-            ] {
-                h ^= r as u64;
-                h = h.wrapping_mul(0x0100_0000_01b3);
-            }
-        }
-        assert_eq!(format!("{h:016x}"), "697ab1c1d03cdacf");
-    }
-}

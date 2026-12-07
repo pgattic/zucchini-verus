@@ -1,8 +1,16 @@
-//! Port of `arm_utils_unittest.cc`, plus property tests.
+//! Ports of `arm_utils_unittest.cc` (and the property tests of the former
+//! unverified port) running against the Verus-verified implementation
+//! `zucchini_verified::arm::utils`. The generic `ArmAddrTraits` of the port is
+//! the `ArmAddrType` dispatch of the verified crate (`decode` / `encode` /
+//! `read` / `write` take the address type first; 16-bit codes are widened).
 
 use std::collections::BTreeMap;
 
-use super::*;
+use zucchini_verified::arm::utils::ArmAddrType;
+use zucchini_verified::arm::utils::*;
+
+type Rva = u32;
+type ArmDisp = i32;
 
 const INVALID_RVA: Rva = u32::MAX - 1;
 
@@ -10,8 +18,8 @@ const INVALID_RVA: Rva = u32::MAX - 1;
 const CS_B_A1: u32 = 0x0A00_0000;
 const CS_BL_A1: u32 = 0x0B00_0000;
 const CS_BLX_A2: u32 = 0xFA00_0000;
-const CS_B_T1: u16 = 0xD000;
-const CS_B_T2: u16 = 0xE000;
+const CS_B_T1: u32 = 0xD000;
+const CS_B_T2: u32 = 0xE000;
 const CS_B_T3: u32 = 0xF000_8000;
 const CS_B_T4: u32 = 0xF000_9000 | 0x0000_2800;
 const CS_BL_T1: u32 = 0xF000_D000 | 0x0000_2800;
@@ -113,35 +121,33 @@ fn split_bits_helper() {
 }
 
 /// `ArmTranslatorEncodeDecodeTest::Run`.
-fn enc_dec_run<T: ArmAddrTraits>(
+fn enc_dec_run(
+    t: ArmAddrType,
     disp_pattern: &str,
     toks: &[&str],
-    instrs: &[(String, T::Code)],
+    instrs: &[(String, u32)],
     good: &[ArmDisp],
     bad: &[ArmDisp],
-) where
-    T::Code: Into<u32>,
-{
+) {
     for (pattern, clean) in instrs {
-        let clean_u: u32 = (*clean).into();
+        let clean_u = *clean;
         assert!(split_bits(pattern, clean_u).is_some());
         for &disp in good {
-            let code = T::encode(disp, *clean).unwrap_or_else(|| panic!("encode {disp}"));
+            let code = encode(t, disp, *clean).unwrap_or_else(|| panic!("encode {disp}"));
             let disp_c = split_bits(disp_pattern, disp as u32).unwrap();
-            let code_c = split_bits(pattern, code.into()).unwrap();
+            let code_c = split_bits(pattern, code).unwrap();
             for tok in toks {
                 assert_eq!(disp_c[*tok], code_c[*tok], "{tok}");
             }
-            let (align, out) = T::decode(code).unwrap();
-            assert_ne!(align, ArmAlign::Fail);
+            let (_, out) = decode(t, code).unwrap();
             assert_eq!(disp, out);
             // Re-encode: no change.
-            assert_eq!(Some(code), T::encode(disp, code));
+            assert_eq!(Some(code), encode(t, disp, code));
             // Encode 0: clean slate back.
-            assert_eq!(Some(*clean), T::encode(0, code));
+            assert_eq!(Some(*clean), encode(t, 0, code));
         }
         for &disp in bad {
-            assert_eq!(None, T::encode(disp, *clean), "{disp}");
+            assert_eq!(None, encode(t, disp, *clean), "{disp}");
         }
     }
 }
@@ -192,7 +198,7 @@ fn aarch32_encode_decode() {
             (s("cccc1010 Siiiiiii iiiiiiii iiiiiiii"), CS_B_A1 | (cond << 28)),
             (s("cccc1011 Siiiiiii iiiiiiii iiiiiiii"), CS_BL_A1 | (cond << 28)),
         ];
-        enc_dec_run::<AddrTraitsA24>(
+        enc_dec_run(ArmAddrType::A24, 
             "SSSSSSSi iiiiiiii iiiiiiii iiiiii00",
             &["S", "i"],
             &instrs,
@@ -200,7 +206,7 @@ fn aarch32_encode_decode() {
             &[2, -2, 0x41, 0x42, 0x43, 0x02000000, -0x02000004],
         );
     }
-    enc_dec_run::<AddrTraitsA24>(
+    enc_dec_run(ArmAddrType::A24, 
         "SSSSSSSi iiiiiiii iiiiiiii iiiiiiH0",
         &["S", "i", "H"],
         &[(s("1111101H Siiiiiii iiiiiiii iiiiiiii"), CS_BLX_A2)],
@@ -209,8 +215,8 @@ fn aarch32_encode_decode() {
     );
 
     // T8.
-    for cond in 0..=0x0Eu16 {
-        enc_dec_run::<AddrTraitsT8>(
+    for cond in 0..=0x0Eu32 {
+        enc_dec_run(ArmAddrType::T8, 
             "SSSSSSSS SSSSSSSS SSSSSSSS iiiiiii0",
             &["S", "i"],
             &[(s("1101cccc Siiiiiii"), CS_B_T1 | (cond << 8))],
@@ -218,7 +224,7 @@ fn aarch32_encode_decode() {
             &[1, -1, 0x41, 0x43, 0x0100, -0x0102],
         );
     }
-    enc_dec_run::<AddrTraitsT8>(
+    enc_dec_run(ArmAddrType::T8, 
         "........ ........ ........ ........",
         &[],
         &[(s("11011111 ........"), CS_B_T1 | (0x0F << 8))],
@@ -227,7 +233,7 @@ fn aarch32_encode_decode() {
     );
 
     // T11.
-    enc_dec_run::<AddrTraitsT11>(
+    enc_dec_run(ArmAddrType::T11, 
         "SSSSSSSS SSSSSSSS SSSSSiii iiiiiii0",
         &["S", "i"],
         &[(s("11100Sii iiiiiiii"), CS_B_T2)],
@@ -237,7 +243,7 @@ fn aarch32_encode_decode() {
 
     // T20.
     for cond in 0..=0x0Eu32 {
-        enc_dec_run::<AddrTraitsT20>(
+        enc_dec_run(ArmAddrType::T20, 
             "SSSSSSSS SSSS(J2)(J1)ii iiiijjjj jjjjjjj0",
             &["S", "J2", "J1", "i", "j"],
             &[(s("11110Scc cciiiiii 10(J1)0(J2)jjj jjjjjjjj"), CS_B_T3 | (cond << 22))],
@@ -245,7 +251,7 @@ fn aarch32_encode_decode() {
             &[1, -1, 0x41, 0x43, 0x00100000, -0x00100002],
         );
     }
-    enc_dec_run::<AddrTraitsT20>(
+    enc_dec_run(ArmAddrType::T20, 
         "........ ........ ........ ........",
         &[],
         &[(s("11110.11 11...... 10.0.... ........"), CS_B_T3 | (0x0F << 22))],
@@ -254,7 +260,7 @@ fn aarch32_encode_decode() {
     );
 
     // T24.
-    enc_dec_run::<AddrTraitsT24>(
+    enc_dec_run(ArmAddrType::T24, 
         "SSSSSSSS (I1)(I2)iiiiii iiiijjjj jjjjjjj0",
         &["S", "i", "j"],
         &[
@@ -264,7 +270,7 @@ fn aarch32_encode_decode() {
         &[0x00FFFFFE, -0x01000000, 0, 2, -2, 4, -4, 0x40, 0x42],
         &[1, -1, 0x41, 0x43, 0x01000000, -0x01000002],
     );
-    enc_dec_run::<AddrTraitsT24>(
+    enc_dec_run(ArmAddrType::T24, 
         "SSSSSSSS (I1)(I2)iiiiii iiiijjjj jjjjjj00",
         &["S", "i", "j"],
         &[(s("11110Sii iiiiiiii 11(J1)0(J2)jjj jjjjjjj0"), CS_BLX_T2)],
@@ -273,21 +279,21 @@ fn aarch32_encode_decode() {
     );
 }
 
-fn wr_accept<T: ArmAddrTraits>(clean: T::Code, instr_rvas: &[Rva], target_rvas: &[Rva]) {
+fn wr_accept(t: ArmAddrType, clean: u32, instr_rvas: &[Rva], target_rvas: &[Rva]) {
     for &instr_rva in instr_rvas {
         for &target_rva in target_rvas {
-            let code = T::write(instr_rva, target_rva, clean)
+            let code = write(t, instr_rva, target_rva, clean)
                 .unwrap_or_else(|| panic!("write {instr_rva:#x} -> {target_rva:#x}"));
-            assert_eq!(Some(target_rva), T::read(instr_rva, code));
-            assert_eq!(Some(code), T::write(instr_rva, target_rva, code));
+            assert_eq!(Some(target_rva), read(t, instr_rva, code));
+            assert_eq!(Some(code), write(t, instr_rva, target_rva, code));
         }
     }
 }
 
-fn wr_reject<T: ArmAddrTraits>(clean: T::Code, instr_rvas: &[Rva], target_rvas: &[Rva]) {
+fn wr_reject(t: ArmAddrType, clean: u32, instr_rvas: &[Rva], target_rvas: &[Rva]) {
     for &instr_rva in instr_rvas {
         for &target_rva in target_rvas {
-            assert_eq!(None, T::write(instr_rva, target_rva, clean), "{target_rva:#x}");
+            assert_eq!(None, write(t, instr_rva, target_rva, clean), "{target_rva:#x}");
         }
     }
 }
@@ -325,24 +331,24 @@ fn aarch32_write_read() {
 
     // A24.
     for clean in [CS_B_A1, CS_BL_A1] {
-        wr_accept::<AddrTraitsA24>(clean, &r.aligned4, &r.aligned4);
-        wr_reject::<AddrTraitsA24>(clean, &r.aligned4, &r.misaligned4);
-        wr_reject::<AddrTraitsA24>(clean, &r.misaligned4, &r.aligned4);
-        wr_reject::<AddrTraitsA24>(clean, &r.misaligned4, &r.misaligned4);
-        wr_accept::<AddrTraitsA24>(clean, &[0x15000000], &[pc_arm(0x13000000), pc_arm(0x16FFFFFC)]);
-        wr_reject::<AddrTraitsA24>(
+        wr_accept(ArmAddrType::A24, clean, &r.aligned4, &r.aligned4);
+        wr_reject(ArmAddrType::A24, clean, &r.aligned4, &r.misaligned4);
+        wr_reject(ArmAddrType::A24, clean, &r.misaligned4, &r.aligned4);
+        wr_reject(ArmAddrType::A24, clean, &r.misaligned4, &r.misaligned4);
+        wr_accept(ArmAddrType::A24, clean, &[0x15000000], &[pc_arm(0x13000000), pc_arm(0x16FFFFFC)]);
+        wr_reject(ArmAddrType::A24, 
             clean,
             &[0x15000000],
             &[pc_arm(0x13000000 - 4), pc_arm(0x16FFFFFC + 4)],
         );
     }
     // BLX complication: ARM -> THUMB2.
-    wr_accept::<AddrTraitsA24>(CS_BLX_A2, &r.aligned4, &r.aligned2);
-    wr_reject::<AddrTraitsA24>(CS_BLX_A2, &r.aligned4, &r.misaligned2);
-    wr_reject::<AddrTraitsA24>(CS_BLX_A2, &r.misaligned4, &r.aligned2);
-    wr_reject::<AddrTraitsA24>(CS_BLX_A2, &r.misaligned4, &r.misaligned2);
-    wr_accept::<AddrTraitsA24>(CS_BLX_A2, &[0x15000000], &[pc_arm(0x13000000), pc_arm(0x16FFFFFE)]);
-    wr_reject::<AddrTraitsA24>(
+    wr_accept(ArmAddrType::A24, CS_BLX_A2, &r.aligned4, &r.aligned2);
+    wr_reject(ArmAddrType::A24, CS_BLX_A2, &r.aligned4, &r.misaligned2);
+    wr_reject(ArmAddrType::A24, CS_BLX_A2, &r.misaligned4, &r.aligned2);
+    wr_reject(ArmAddrType::A24, CS_BLX_A2, &r.misaligned4, &r.misaligned2);
+    wr_accept(ArmAddrType::A24, CS_BLX_A2, &[0x15000000], &[pc_arm(0x13000000), pc_arm(0x16FFFFFE)]);
+    wr_reject(ArmAddrType::A24, 
         CS_BLX_A2,
         &[0x15000000],
         &[
@@ -354,36 +360,36 @@ fn aarch32_write_read() {
     );
 
     // T8.
-    wr_accept::<AddrTraitsT8>(CS_B_T1, &r.aligned2, &r.aligned2);
-    wr_reject::<AddrTraitsT8>(CS_B_T1, &r.aligned2, &r.misaligned2);
-    wr_reject::<AddrTraitsT8>(CS_B_T1, &r.misaligned2, &r.aligned2);
-    wr_reject::<AddrTraitsT8>(CS_B_T1, &r.misaligned2, &r.misaligned2);
-    wr_accept::<AddrTraitsT8>(CS_B_T1, &[0x10000500], &[pc_t2(0x10000400), pc_t2(0x100005FE)]);
-    wr_reject::<AddrTraitsT8>(
+    wr_accept(ArmAddrType::T8, CS_B_T1, &r.aligned2, &r.aligned2);
+    wr_reject(ArmAddrType::T8, CS_B_T1, &r.aligned2, &r.misaligned2);
+    wr_reject(ArmAddrType::T8, CS_B_T1, &r.misaligned2, &r.aligned2);
+    wr_reject(ArmAddrType::T8, CS_B_T1, &r.misaligned2, &r.misaligned2);
+    wr_accept(ArmAddrType::T8, CS_B_T1, &[0x10000500], &[pc_t2(0x10000400), pc_t2(0x100005FE)]);
+    wr_reject(ArmAddrType::T8, 
         CS_B_T1,
         &[0x10000500],
         &[pc_t2(0x10000400 - 2), pc_t2(0x100005FE + 2)],
     );
 
     // T11.
-    wr_accept::<AddrTraitsT11>(CS_B_T2, &r.aligned2, &r.aligned2);
-    wr_reject::<AddrTraitsT11>(CS_B_T2, &r.aligned2, &r.misaligned2);
-    wr_reject::<AddrTraitsT11>(CS_B_T2, &r.misaligned2, &r.aligned2);
-    wr_reject::<AddrTraitsT11>(CS_B_T2, &r.misaligned2, &r.misaligned2);
-    wr_accept::<AddrTraitsT11>(CS_B_T2, &[0x10003000], &[pc_t2(0x10002800), pc_t2(0x100037FE)]);
-    wr_reject::<AddrTraitsT11>(
+    wr_accept(ArmAddrType::T11, CS_B_T2, &r.aligned2, &r.aligned2);
+    wr_reject(ArmAddrType::T11, CS_B_T2, &r.aligned2, &r.misaligned2);
+    wr_reject(ArmAddrType::T11, CS_B_T2, &r.misaligned2, &r.aligned2);
+    wr_reject(ArmAddrType::T11, CS_B_T2, &r.misaligned2, &r.misaligned2);
+    wr_accept(ArmAddrType::T11, CS_B_T2, &[0x10003000], &[pc_t2(0x10002800), pc_t2(0x100037FE)]);
+    wr_reject(ArmAddrType::T11, 
         CS_B_T2,
         &[0x10003000],
         &[pc_t2(0x10002800 - 2), pc_t2(0x100037FE + 2)],
     );
 
     // T20.
-    wr_accept::<AddrTraitsT20>(CS_B_T3, &r.aligned2, &r.aligned2);
-    wr_reject::<AddrTraitsT20>(CS_B_T3, &r.aligned2, &r.misaligned2);
-    wr_reject::<AddrTraitsT20>(CS_B_T3, &r.misaligned2, &r.aligned2);
-    wr_reject::<AddrTraitsT20>(CS_B_T3, &r.misaligned2, &r.misaligned2);
-    wr_accept::<AddrTraitsT20>(CS_B_T3, &[0x10300000], &[pc_t2(0x10200000), pc_t2(0x103FFFFE)]);
-    wr_reject::<AddrTraitsT20>(
+    wr_accept(ArmAddrType::T20, CS_B_T3, &r.aligned2, &r.aligned2);
+    wr_reject(ArmAddrType::T20, CS_B_T3, &r.aligned2, &r.misaligned2);
+    wr_reject(ArmAddrType::T20, CS_B_T3, &r.misaligned2, &r.aligned2);
+    wr_reject(ArmAddrType::T20, CS_B_T3, &r.misaligned2, &r.misaligned2);
+    wr_accept(ArmAddrType::T20, CS_B_T3, &[0x10300000], &[pc_t2(0x10200000), pc_t2(0x103FFFFE)]);
+    wr_reject(ArmAddrType::T20, 
         CS_B_T3,
         &[0x10300000],
         &[pc_t2(0x10200000 - 2), pc_t2(0x103FFFFE + 2)],
@@ -391,24 +397,24 @@ fn aarch32_write_read() {
 
     // T24.
     for clean in [CS_B_T4, CS_BL_T1] {
-        wr_accept::<AddrTraitsT24>(clean, &r.aligned2, &r.aligned2);
-        wr_reject::<AddrTraitsT24>(clean, &r.aligned2, &r.misaligned2);
-        wr_reject::<AddrTraitsT24>(clean, &r.misaligned2, &r.aligned2);
-        wr_reject::<AddrTraitsT24>(clean, &r.misaligned2, &r.misaligned2);
-        wr_accept::<AddrTraitsT24>(clean, &[0x16000000], &[pc_t2(0x15000000), pc_t2(0x16FFFFFE)]);
-        wr_reject::<AddrTraitsT24>(
+        wr_accept(ArmAddrType::T24, clean, &r.aligned2, &r.aligned2);
+        wr_reject(ArmAddrType::T24, clean, &r.aligned2, &r.misaligned2);
+        wr_reject(ArmAddrType::T24, clean, &r.misaligned2, &r.aligned2);
+        wr_reject(ArmAddrType::T24, clean, &r.misaligned2, &r.misaligned2);
+        wr_accept(ArmAddrType::T24, clean, &[0x16000000], &[pc_t2(0x15000000), pc_t2(0x16FFFFFE)]);
+        wr_reject(ArmAddrType::T24, 
             clean,
             &[0x16000000],
             &[pc_t2(0x15000000 - 2), pc_t2(0x16FFFFFE + 2)],
         );
     }
     // BLX complication: THUMB2 -> ARM.
-    wr_accept::<AddrTraitsT24>(CS_BLX_T2, &r.aligned2, &r.aligned4);
-    wr_reject::<AddrTraitsT24>(CS_BLX_T2, &r.aligned2, &r.misaligned4);
-    wr_reject::<AddrTraitsT24>(CS_BLX_T2, &r.misaligned2, &r.aligned4);
-    wr_reject::<AddrTraitsT24>(CS_BLX_T2, &r.misaligned2, &r.misaligned4);
-    wr_accept::<AddrTraitsT24>(CS_BLX_T2, &[0x16000000], &[pc_t2(0x15000000), pc_t2(0x16FFFFFC)]);
-    wr_reject::<AddrTraitsT24>(
+    wr_accept(ArmAddrType::T24, CS_BLX_T2, &r.aligned2, &r.aligned4);
+    wr_reject(ArmAddrType::T24, CS_BLX_T2, &r.aligned2, &r.misaligned4);
+    wr_reject(ArmAddrType::T24, CS_BLX_T2, &r.misaligned2, &r.aligned4);
+    wr_reject(ArmAddrType::T24, CS_BLX_T2, &r.misaligned2, &r.misaligned4);
+    wr_accept(ArmAddrType::T24, CS_BLX_T2, &[0x16000000], &[pc_t2(0x15000000), pc_t2(0x16FFFFFC)]);
+    wr_reject(ArmAddrType::T24, 
         CS_BLX_T2,
         &[0x16000000],
         &[
@@ -439,10 +445,10 @@ fn aarch32_main() {
         let code = fetch_thumb2_code16(&[0xF3, 0xE7], 0).unwrap();
         assert_eq!(0xE7F3, code);
         assert_eq!(Some((ArmAlign::Align2, -0x1A)), decode_t11(code));
-        assert_eq!(Some(code), encode_t11(-0x1A, CS_B_T2));
+        assert_eq!(Some(code), encode_t11(-0x1A, CS_B_T2 as u16));
         let target = read_t11(instr_rva, code).unwrap();
         assert_eq!(0x0010308C, target);
-        assert_eq!(Some(code), write_t11(instr_rva, target, CS_B_T2));
+        assert_eq!(Some(code), write_t11(instr_rva, target, CS_B_T2 as u16));
     }
     // THUMB2 32-bit: 001030A2: 00 F0 01 FA  BL 001034A8 (BL encoding T1).
     {
@@ -492,7 +498,7 @@ fn aarch64_encode_decode() {
         let b40_mask = b40 << 19;
         for rt in [0u32, 1, 15, 30] {
             let mask = b40_mask | rt;
-            enc_dec_run::<AddrTraitsImmd14>(
+            enc_dec_run(ArmAddrType::Immd14, 
                 "SSSSSSSS SSSSSSSS Siiiiiii iiiiii00",
                 &["S", "i"],
                 &[
@@ -508,7 +514,7 @@ fn aarch64_encode_decode() {
     }
     // Immd19.
     for cond in 0..=0x0Eu32 {
-        enc_dec_run::<AddrTraitsImmd19>(
+        enc_dec_run(ArmAddrType::Immd19, 
             "SSSSSSSS SSSSiiii iiiiiiii iiiiii00",
             &["S", "i"],
             &[(s("01010100 Siiiiiii iiiiiiii iii0cccc"), CS64_BCOND | cond)],
@@ -517,7 +523,7 @@ fn aarch64_encode_decode() {
         );
     }
     for rt in [0u32, 1, 15, 30] {
-        enc_dec_run::<AddrTraitsImmd19>(
+        enc_dec_run(ArmAddrType::Immd19, 
             "SSSSSSSS SSSSiiii iiiiiiii iiiiii00",
             &["S", "i"],
             &[
@@ -531,7 +537,7 @@ fn aarch64_encode_decode() {
         );
     }
     // Immd26.
-    enc_dec_run::<AddrTraitsImmd26>(
+    enc_dec_run(ArmAddrType::Immd26, 
         "SSSSSiii iiiiiiii iiiiiiii iiiiii00",
         &["S", "i"],
         &[
@@ -547,28 +553,28 @@ fn aarch64_encode_decode() {
 fn aarch64_write_read() {
     let r = make_rvas();
     for clean in [CS64_TBZW, CS64_TBZZ, CS64_TBNZW, CS64_TBNZZ] {
-        wr_accept::<AddrTraitsImmd14>(clean, &r.aligned4, &r.aligned4);
-        wr_reject::<AddrTraitsImmd14>(clean, &r.aligned4, &r.misaligned4);
-        wr_reject::<AddrTraitsImmd14>(clean, &r.misaligned4, &r.aligned4);
-        wr_reject::<AddrTraitsImmd14>(clean, &r.misaligned4, &r.misaligned4);
-        wr_accept::<AddrTraitsImmd14>(clean, &[0x10040000], &[0x10038000, 0x10047FFC]);
-        wr_reject::<AddrTraitsImmd14>(clean, &[0x15000000], &[0x10038000 - 4, 0x10047FFC + 4]);
+        wr_accept(ArmAddrType::Immd14, clean, &r.aligned4, &r.aligned4);
+        wr_reject(ArmAddrType::Immd14, clean, &r.aligned4, &r.misaligned4);
+        wr_reject(ArmAddrType::Immd14, clean, &r.misaligned4, &r.aligned4);
+        wr_reject(ArmAddrType::Immd14, clean, &r.misaligned4, &r.misaligned4);
+        wr_accept(ArmAddrType::Immd14, clean, &[0x10040000], &[0x10038000, 0x10047FFC]);
+        wr_reject(ArmAddrType::Immd14, clean, &[0x15000000], &[0x10038000 - 4, 0x10047FFC + 4]);
     }
     for clean in [CS64_BCOND, CS64_CBZW, CS64_CBZZ, CS64_CBNZW, CS64_CBNZZ] {
-        wr_accept::<AddrTraitsImmd19>(clean, &r.aligned4, &r.aligned4);
-        wr_reject::<AddrTraitsImmd19>(clean, &r.aligned4, &r.misaligned4);
-        wr_reject::<AddrTraitsImmd19>(clean, &r.misaligned4, &r.aligned4);
-        wr_reject::<AddrTraitsImmd19>(clean, &r.misaligned4, &r.misaligned4);
-        wr_accept::<AddrTraitsImmd19>(clean, &[0x10300000], &[0x10200000, 0x103FFFFC]);
-        wr_reject::<AddrTraitsImmd19>(clean, &[0x10300000], &[0x10200000 - 4, 0x103FFFFC + 4]);
+        wr_accept(ArmAddrType::Immd19, clean, &r.aligned4, &r.aligned4);
+        wr_reject(ArmAddrType::Immd19, clean, &r.aligned4, &r.misaligned4);
+        wr_reject(ArmAddrType::Immd19, clean, &r.misaligned4, &r.aligned4);
+        wr_reject(ArmAddrType::Immd19, clean, &r.misaligned4, &r.misaligned4);
+        wr_accept(ArmAddrType::Immd19, clean, &[0x10300000], &[0x10200000, 0x103FFFFC]);
+        wr_reject(ArmAddrType::Immd19, clean, &[0x10300000], &[0x10200000 - 4, 0x103FFFFC + 4]);
     }
     for clean in [CS64_B, CS64_BL] {
-        wr_accept::<AddrTraitsImmd26>(clean, &r.aligned4, &r.aligned4);
-        wr_reject::<AddrTraitsImmd26>(clean, &r.aligned4, &r.misaligned4);
-        wr_reject::<AddrTraitsImmd26>(clean, &r.misaligned4, &r.aligned4);
-        wr_reject::<AddrTraitsImmd26>(clean, &r.misaligned4, &r.misaligned4);
-        wr_accept::<AddrTraitsImmd26>(clean, &[0x30000000], &[0x28000000, 0x37FFFFFC]);
-        wr_reject::<AddrTraitsImmd26>(clean, &[0x30000000], &[0x28000000 - 4, 0x37FFFFFC + 4]);
+        wr_accept(ArmAddrType::Immd26, clean, &r.aligned4, &r.aligned4);
+        wr_reject(ArmAddrType::Immd26, clean, &r.aligned4, &r.misaligned4);
+        wr_reject(ArmAddrType::Immd26, clean, &r.misaligned4, &r.aligned4);
+        wr_reject(ArmAddrType::Immd26, clean, &r.misaligned4, &r.misaligned4);
+        wr_accept(ArmAddrType::Immd26, clean, &[0x30000000], &[0x28000000, 0x37FFFFFC]);
+        wr_reject(ArmAddrType::Immd26, clean, &[0x30000000], &[0x28000000 - 4, 0x37FFFFFC + 4]);
     }
 }
 
@@ -621,18 +627,16 @@ impl Prng {
 const ITERS: usize = 200_000;
 
 /// For random codes accepted by decode, encode(decode(x)) restores x.
-fn prop_roundtrip<T: ArmAddrTraits>(mut make: impl FnMut(&mut Prng) -> T::Code, seed: u64)
+fn prop_roundtrip(t: ArmAddrType, mut make: impl FnMut(&mut Prng) -> u32, seed: u64)
 where
-    T::Code: Into<u32>,
 {
     let mut rng = Prng::new(seed);
     let mut valid = 0;
     for _ in 0..ITERS {
         let code = make(&mut rng);
-        if let Some((align, disp)) = T::decode(code) {
+        if let Some((_, disp)) = decode(t, code) {
             valid += 1;
-            assert_ne!(align, ArmAlign::Fail);
-            assert_eq!(Some(code), T::encode(disp, code), "code {:#x}", code.into());
+            assert_eq!(Some(code), encode(t, disp, code), "code {:#x}", code);
         }
     }
     assert!(valid > 100, "too few valid samples: {valid}");
@@ -640,27 +644,29 @@ where
 
 #[test]
 fn prop_encode_decode_roundtrip() {
-    prop_roundtrip::<AddrTraitsA24>(|r| r.next_u32(), 1);
-    prop_roundtrip::<AddrTraitsT8>(|r| r.next_u32() as u16, 2);
-    prop_roundtrip::<AddrTraitsT11>(|r| r.next_u32() as u16, 3);
-    prop_roundtrip::<AddrTraitsT20>(|r| r.next_u32(), 4);
+    prop_roundtrip(ArmAddrType::A24, |r| r.next_u32(), 1);
+    prop_roundtrip(ArmAddrType::T8, |r| r.next_u32() & 0xFFFF, 2);
+    prop_roundtrip(ArmAddrType::T11, |r| r.next_u32() & 0xFFFF, 3);
+    prop_roundtrip(ArmAddrType::T20, |r| r.next_u32(), 4);
     // Bias toward the 11110xxx 1xxxxxxx opcode space so T20/T24 hit often.
-    prop_roundtrip::<AddrTraitsT20>(|r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_8000, 5);
-    prop_roundtrip::<AddrTraitsT24>(|r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_9000, 6);
-    prop_roundtrip::<AddrTraitsT24>(|r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_C000, 7);
-    prop_roundtrip::<AddrTraitsT24>(|r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_D000, 8);
-    prop_roundtrip::<AddrTraitsImmd14>(|r| (r.next_u32() & 0x80FF_FFFF) | 0x3700_0000, 9);
-    prop_roundtrip::<AddrTraitsImmd14>(|r| (r.next_u32() & 0x80FF_FFFF) | 0x3600_0000, 10);
-    prop_roundtrip::<AddrTraitsImmd19>(|r| r.next_u32(), 11);
-    prop_roundtrip::<AddrTraitsImmd19>(|r| (r.next_u32() & 0x80FF_FFFF) | 0x3400_0000, 12);
-    prop_roundtrip::<AddrTraitsImmd19>(|r| (r.next_u32() & 0x00FF_FFEF) | 0x5400_0000, 13);
-    prop_roundtrip::<AddrTraitsImmd26>(|r| (r.next_u32() & 0x83FF_FFFF) | 0x1400_0000, 14);
+    prop_roundtrip(ArmAddrType::T20, |r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_8000, 5);
+    prop_roundtrip(ArmAddrType::T24, |r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_9000, 6);
+    prop_roundtrip(ArmAddrType::T24, |r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_C000, 7);
+    prop_roundtrip(ArmAddrType::T24, |r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_D000, 8);
+    prop_roundtrip(ArmAddrType::Immd14, |r| (r.next_u32() & 0x80FF_FFFF) | 0x3700_0000, 9);
+    prop_roundtrip(ArmAddrType::Immd14, |r| (r.next_u32() & 0x80FF_FFFF) | 0x3600_0000, 10);
+    prop_roundtrip(ArmAddrType::Immd19, |r| r.next_u32(), 11);
+    prop_roundtrip(ArmAddrType::Immd19, |r| (r.next_u32() & 0x80FF_FFFF) | 0x3400_0000, 12);
+    prop_roundtrip(ArmAddrType::Immd19, |r| (r.next_u32() & 0x00FF_FFEF) | 0x5400_0000, 13);
+    prop_roundtrip(ArmAddrType::Immd26, |r| (r.next_u32() & 0x83FF_FFFF) | 0x1400_0000, 14);
 }
 
 /// Write then Read of a displacement round-trips whenever Write succeeds, and
 /// Write succeeds for aligned in-range targets (`must_succeed`).
-fn prop_write_read<T: ArmAddrTraits>(
-    mut make: impl FnMut(&mut Prng) -> T::Code,
+#[allow(clippy::too_many_arguments)]
+fn prop_write_read(
+    t: ArmAddrType,
+    mut make: impl FnMut(&mut Prng) -> u32,
     pc_off: u32,
     range_bits: u32,
     instr_align: u32,
@@ -672,7 +678,7 @@ fn prop_write_read<T: ArmAddrTraits>(
     let mut ok = 0;
     for _ in 0..ITERS {
         let code = make(&mut rng);
-        if T::decode(code).is_none() {
+        if decode(t, code).is_none() {
             continue;
         }
         let instr_rva = (rng.next_u32() & 0x7FFF_FFFF) & !(instr_align - 1);
@@ -681,10 +687,10 @@ fn prop_write_read<T: ArmAddrTraits>(
         let delta = (rng.next_u64() % (2 * span as u64)) as i64 - span;
         let target = (instr_rva as i64 + pc_off as i64 + delta).clamp(0, 0x7FFF_FFFF) as u32;
         let target = target & !(target_align - 1);
-        match T::write(instr_rva, target, code) {
+        match write(t, instr_rva, target, code) {
             Some(new_code) => {
                 ok += 1;
-                assert_eq!(Some(target), T::read(instr_rva, new_code));
+                assert_eq!(Some(target), read(t, instr_rva, new_code));
             }
             None => {
                 if check_must_succeed {
@@ -704,17 +710,17 @@ fn prop_write_read<T: ArmAddrTraits>(
 #[test]
 fn prop_write_read_roundtrip() {
     // Non-BLX types: must succeed for aligned in-range targets.
-    prop_write_read::<AddrTraitsA24>(|r| (r.next_u32() & 0x0FFF_FFFF) | 0xEA00_0000, 8, 26, 4, 4, true, 21);
+    prop_write_read(ArmAddrType::A24, |r| (r.next_u32() & 0x0FFF_FFFF) | 0xEA00_0000, 8, 26, 4, 4, true, 21);
     // A24 BLX (target 2-aligned).
-    prop_write_read::<AddrTraitsA24>(|r| (r.next_u32() & 0x01FF_FFFF) | 0xFA00_0000, 8, 26, 4, 2, false, 22);
-    prop_write_read::<AddrTraitsT8>(|r| (r.next_u32() & 0x07FF) as u16 | 0xD000, 4, 9, 2, 2, true, 23);
-    prop_write_read::<AddrTraitsT11>(|r| (r.next_u32() & 0x07FF) as u16 | 0xE000, 4, 12, 2, 2, true, 24);
-    prop_write_read::<AddrTraitsT20>(|r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_8000, 4, 21, 2, 2, false, 25);
-    prop_write_read::<AddrTraitsT24>(|r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_9000, 4, 25, 2, 2, true, 26);
-    prop_write_read::<AddrTraitsT24>(|r| (r.next_u32() & 0x07FF_2FFE) | 0xF000_D000, 4, 25, 2, 2, true, 27);
+    prop_write_read(ArmAddrType::A24, |r| (r.next_u32() & 0x01FF_FFFF) | 0xFA00_0000, 8, 26, 4, 2, false, 22);
+    prop_write_read(ArmAddrType::T8, |r| (r.next_u32() & 0x07FF) | 0xD000, 4, 9, 2, 2, true, 23);
+    prop_write_read(ArmAddrType::T11, |r| (r.next_u32() & 0x07FF) | 0xE000, 4, 12, 2, 2, true, 24);
+    prop_write_read(ArmAddrType::T20, |r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_8000, 4, 21, 2, 2, false, 25);
+    prop_write_read(ArmAddrType::T24, |r| (r.next_u32() & 0x07FF_2FFF) | 0xF000_9000, 4, 25, 2, 2, true, 26);
+    prop_write_read(ArmAddrType::T24, |r| (r.next_u32() & 0x07FF_2FFE) | 0xF000_D000, 4, 25, 2, 2, true, 27);
     // T24 BLX (target 4-aligned).
-    prop_write_read::<AddrTraitsT24>(|r| (r.next_u32() & 0x07FF_2FFE) | 0xF000_C000, 4, 25, 2, 4, false, 28);
-    prop_write_read::<AddrTraitsImmd14>(|r| (r.next_u32() & 0x80FF_FFFF) | 0x3600_0000, 0, 16, 4, 4, true, 29);
-    prop_write_read::<AddrTraitsImmd19>(|r| (r.next_u32() & 0x80FF_FFFF) | 0x3400_0000, 0, 21, 4, 4, true, 30);
-    prop_write_read::<AddrTraitsImmd26>(|r| (r.next_u32() & 0x83FF_FFFF) | 0x1400_0000, 0, 28, 4, 4, true, 31);
+    prop_write_read(ArmAddrType::T24, |r| (r.next_u32() & 0x07FF_2FFE) | 0xF000_C000, 4, 25, 2, 4, false, 28);
+    prop_write_read(ArmAddrType::Immd14, |r| (r.next_u32() & 0x80FF_FFFF) | 0x3600_0000, 0, 16, 4, 4, true, 29);
+    prop_write_read(ArmAddrType::Immd19, |r| (r.next_u32() & 0x80FF_FFFF) | 0x3400_0000, 0, 21, 4, 4, true, 30);
+    prop_write_read(ArmAddrType::Immd26, |r| (r.next_u32() & 0x83FF_FFFF) | 0x1400_0000, 0, 28, 4, 4, true, 31);
 }

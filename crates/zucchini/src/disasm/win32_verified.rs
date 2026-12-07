@@ -1,15 +1,14 @@
 //! `DisassemblerWin32` (x86 and x64) backed by the Verus-verified
 //! implementation `zucchini_verified::pe::win32` (Phase 6, `docs/PHASE6.md`).
 //! This is a thin adapter: types are mapped (`ExecutableType`, `TypeTag`,
-//! `Error`) and nothing else. The unverified port in `win32.rs`
-//! (`UnverifiedWin32`) is only a differential reference.
+//! `Error`) and nothing else.
 
 use zucchini_verified::pe::win32 as v;
 
 use crate::status::{Error, Status};
 use crate::types::{ExecutableType, Offset, PoolTag, Reference, TypeTag};
 
-use super::ReferenceTypeTraits;
+use super::{ReferenceTypeTraits, ReferenceWriter};
 
 fn fatal() -> Error {
     Error::new(Status::Fatal, "verified win32 disassembler: fatal")
@@ -83,7 +82,7 @@ impl DisassemblerWin32 {
     }
 
     pub fn make_writer(&mut self, type_tag: TypeTag) -> ReferenceWriter {
-        ReferenceWriter::Win32(super::win32::VerifiedWriter(self.inner.make_writer(type_tag.0)))
+        ReferenceWriter::Win32(VerifiedWin32Writer(self.inner.make_writer(type_tag.0)))
     }
 
     /// Inspection helpers.
@@ -100,10 +99,18 @@ impl DisassemblerWin32 {
     }
 }
 
-pub use super::win32::ReferenceWriter;
 
 impl core::fmt::Debug for DisassemblerWin32 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("DisassemblerWin32").field("exe_type", &self.exe_type).field("size", &self.size()).finish()
+    }
+}
+
+/// The verified Win32 writer (`zucchini_verified::pe::win32::ReferenceWriter`).
+pub struct VerifiedWin32Writer(pub v::ReferenceWriter);
+
+impl core::fmt::Debug for VerifiedWin32Writer {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("VerifiedWin32Writer")
     }
 }

@@ -26,7 +26,6 @@ use std::path::Path;
 
 use crate::buffer_source::BufferSource;
 use crate::patch::header::PatchHeader;
-use crate::patch::reader::EnsemblePatchReader;
 use crate::status::{Error, Status};
 use crate::GenerateOptions;
 
@@ -106,8 +105,8 @@ pub fn apply(
 ) -> Result<(), Error> {
     let new_file = create_output(new_path);
     let patch = read_input(patch_path)?;
-    // `EnsemblePatchReader::Create` validates the patch; the header gives the output size.
-    if EnsemblePatchReader::new(&patch).is_err() {
+    // The verified parser validates the patch (`EnsemblePatchReader::Create`); the header gives the output size.
+    if zucchini_verified::patch::parse_patch(&patch).is_none() {
         return Err(Error::new(Status::PatchReadError, "Error reading patch header."));
     }
     let new_size = match PatchHeader::read(&mut BufferSource::new(&patch)) {
@@ -144,8 +143,8 @@ pub fn apply(
 /// `VerifyPatch(patch_path)`.
 pub fn verify_patch(patch_path: &Path) -> Result<(), Error> {
     let patch = read_input(patch_path)?;
-    match EnsemblePatchReader::new(&patch) {
-        Ok(_) => Ok(()),
-        Err(_) => Err(Error::new(Status::PatchReadError, "Error reading patch header.")),
+    match zucchini_verified::patch::parse_patch(&patch) {
+        Some(_) => Ok(()),
+        None => Err(Error::new(Status::PatchReadError, "Error reading patch header.")),
     }
 }

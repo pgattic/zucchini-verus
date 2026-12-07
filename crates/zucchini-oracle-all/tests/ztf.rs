@@ -8,10 +8,9 @@
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use zucchini::disasm::ztf::{NUM_TYPES, UnverifiedZtf as DisassemblerZtf};
-use zucchini::patch::reader::EnsemblePatchReader;
+use zucchini::disasm::ztf_verified::{DisassemblerZtf, NUM_TYPES};
 use zucchini::types::ExecutableType;
-use zucchini::{Formats, GenerateOptions, apply_unverified, generate_patch_with_uncertified};
+use zucchini::{Formats, GenerateOptions, generate_patch_with_uncertified};
 use zucchini_oracle_all::{cpp_apply, cpp_generate};
 
 const ZTF: GenerateOptions = GenerateOptions { raw: false, imposed_matches: None, start_scan_at: None, formats: Formats { dex: false, ztf: true } };
@@ -304,8 +303,8 @@ fn filler(rng: &mut Rng) -> Vec<u8> {
 // ---------------------------------------------------------------------------
 
 fn ztf_elements(patch: &[u8]) -> usize {
-    let r = EnsemblePatchReader::new(patch).unwrap();
-    r.elements().iter().filter(|e| e.element_match().exe_type() == ExecutableType::Ztf).count()
+    let r = zucchini_verified::patch::parse_patch(patch).unwrap();
+    r.elements.iter().filter(|e| ExecutableType::from_u32(e.em.exe_type) == ExecutableType::Ztf).count()
 }
 
 /// Rust (ztf on) gen == all-on C++ gen; cross apply. Returns the number of ZTF elements.
@@ -326,7 +325,6 @@ fn check_pair(name: &str, old: &[u8], new: &[u8]) -> usize {
     }
     assert!(rust == cpp, "{name}: Rust patch differs from all-on C++ ({} vs {} bytes)", rust.len(), cpp.len());
     assert_eq!(cpp_apply(old, &rust).unwrap(), new, "{name}: C++ apply of Rust patch");
-    assert_eq!(apply_unverified(old, &cpp).unwrap(), new, "{name}: Rust apply of C++ patch");
     let z = ztf_elements(&cpp);
     // The verified apply handles ZTF: C++-generated and Rust-generated patches.
     assert_eq!(zucchini::apply(old, &cpp).unwrap(), new, "{name}: verified apply of C++ patch");
@@ -632,21 +630,18 @@ fn ztf_hostile_patches_agree() {
                 }
             }
             cases += 1;
-            let Ok(reader) = EnsemblePatchReader::new(&m) else { continue };
+            let unchecked = zucchini::apply::apply_without_new_check(&old, &m);
+            if matches!(&unchecked, Err(e) if e.status.code() == 4) {
+                continue; // PatchReadError: the parser rejects
+            }
             // Fix the new-file CRC so that the element code (not the final check) decides.
-            let rust = match zucchini::apply::apply_buffer_unchecked(&old, &reader) {
+            let rust = match unchecked {
                 Ok(out) => {
                     m[20..24].copy_from_slice(&zucchini::crc32::calculate_crc32(&out).to_le_bytes());
-                    apply_unverified(&old, &m)
+                    zucchini::apply(&old, &m)
                 }
                 Err(e) => Err(e),
             };
-            // The verified apply must agree with the unverified one.
-            match (&rust, zucchini::apply(&old, &m)) {
-                (Ok(a), Ok(b)) if *a == b => {}
-                (Err(_), Err(_)) => {}
-                (r, v) => bad.push(format!("{name} case {k}: verified apply disagrees (unverified ok={}, verified ok={})", r.is_ok(), v.is_ok())),
-            }
             let cpp = worker.apply(&old, &m);
             let label = format!("{name} case {k}");
             match (&rust, cpp) {
@@ -690,12 +685,7 @@ fn ztf_hostile_old_images_agree() {
             let mut p = patch.clone();
             p[12..16].copy_from_slice(&zucchini::crc32::calculate_crc32(&o).to_le_bytes());
             cases += 1;
-            let rust = apply_unverified(&o, &p);
-            match (&rust, zucchini::apply(&o, &p)) {
-                (Ok(a), Ok(b)) if *a == b => {}
-                (Err(_), Err(_)) => {}
-                (r, v) => bad.push(format!("{name} case {k}: verified apply disagrees (unverified ok={}, verified ok={})", r.is_ok(), v.is_ok())),
-            }
+            let rust = zucchini::apply(&o, &p);
             let cpp = worker.apply(&o, &p);
             let label = format!("{name} case {k}");
             match (&rust, cpp) {

@@ -150,20 +150,6 @@ fn all_pairs(n_random: usize) -> Vec<(String, Vec<u8>, Vec<u8>)> {
 }
 
 
-/// The verified apply must agree exactly with the unverified Rust apply (Ok bytes or status
-/// code); callers separately compare the unverified apply with C++.
-fn assert_verified_agrees(what: &str, old: &[u8], patch: &[u8], rust: &Result<Vec<u8>, zucchini::Error>) {
-    let v = zucchini_verified::apply::apply(old, patch);
-    match (rust, &v) {
-        (Ok(a), Ok(b)) => assert!(a == b, "{what}: verified apply output differs"),
-        (Err(e), Err(s)) => assert_eq!(e.status.code(), s.code(), "{what}: verified status differs"),
-        (r, v) => panic!(
-            "{what}: rust {:?} vs verified {:?}",
-            r.as_ref().map(|x| x.len()).map_err(|e| e.status),
-            v.as_ref().map(|x| x.len()).map_err(|s| s.code())
-        ),
-    }
-}
 const N_RANDOM: usize = 150;
 
 // ---------- a, b, c ----------
@@ -343,8 +329,7 @@ fn hostile_patches_agree() {
                 continue;
             }
             cases += 1;
-            let rust = zucchini::apply_unverified(old, &m);
-            assert_verified_agrees(&format!("hostile base {bi} case {k}"), old, &m, &rust);
+            let rust = zucchini::apply(old, &m);
             // Rust-side guard: skip absurd claimed output sizes the C++ worker also refuses.
             let cpp = match worker.apply(old, &m) {
                 Ok(r) => r,
@@ -535,23 +520,21 @@ fn hostile_patches_agree_crc_fixed() {
         for k in 0..per_base {
             let m = mutate_body(&mut rng, patch);
             cases += 1;
-            let reader = match zucchini::patch::reader::EnsemblePatchReader::new(&m) {
-                Ok(r) => r,
-                Err(_) => {
-                    parse_fail += 1;
-                    // Parser rejects: C++ must reject too.
-                    match worker.apply(old, &m) {
-                        Ok(Err(_)) => {}
-                        Ok(Ok(_)) => bad.push(format!("base {bi} case {k}: rust parse fail, C++ ok")),
-                        Err(e) => crashes.push(format!("base {bi} case {k}: {e}")),
-                    }
-                    if worker.child.try_wait().ok().flatten().is_some() {
-                        worker = Worker::spawn();
-                    }
-                    continue;
+            let unchecked = zucchini::apply::apply_without_new_check(old, &m);
+            if matches!(&unchecked, Err(e) if e.status.code() == 4) {
+                parse_fail += 1;
+                // Parser rejects: C++ must reject too.
+                match worker.apply(old, &m) {
+                    Ok(Err(_)) => {}
+                    Ok(Ok(_)) => bad.push(format!("base {bi} case {k}: rust parse fail, C++ ok")),
+                    Err(e) => crashes.push(format!("base {bi} case {k}: {e}")),
                 }
-            };
-            match zucchini::apply::apply_buffer_unchecked(old, &reader) {
+                if worker.child.try_wait().ok().flatten().is_some() {
+                    worker = Worker::spawn();
+                }
+                continue;
+            }
+            match unchecked {
                 Err(_) => {
                     rust_unchecked_fail += 1;
                     match worker.apply(old, &m) {
@@ -566,9 +549,7 @@ fn hostile_patches_agree_crc_fixed() {
                 Ok(out) => {
                     let mut fixed = m.clone();
                     fixed[20..24].copy_from_slice(&zucchini::crc32::calculate_crc32(&out).to_le_bytes());
-                    let r = zucchini::apply_unverified(old, &fixed);
-                    assert_verified_agrees(&format!("crc-fixed base {bi} case {k}"), old, &fixed, &r);
-                    assert_verified_agrees(&format!("crc-unfixed base {bi} case {k}"), old, &m, &zucchini::apply_unverified(old, &m));
+                    let r = zucchini::apply(old, &fixed);
                     match (r, worker.apply(old, &fixed)) {
                         (Ok(a), Ok(Ok(b))) => {
                             both_ok += 1;
@@ -687,11 +668,14 @@ fn hostile_pe_patches_agree() {
                 }
             }
             cases += 1;
-            let Ok(reader) = zucchini::patch::reader::EnsemblePatchReader::new(&m) else { continue };
-            let rust = match zucchini::apply::apply_buffer_unchecked(old, &reader) {
+            let unchecked = zucchini::apply::apply_without_new_check(old, &m);
+            if matches!(&unchecked, Err(e) if e.status.code() == 4) {
+                continue; // PatchReadError: the parser rejects
+            }
+            let rust = match unchecked {
                 Ok(out) => {
                     m[20..24].copy_from_slice(&zucchini::crc32::calculate_crc32(&out).to_le_bytes());
-                    zucchini::apply_unverified(old, &m)
+                    zucchini::apply(old, &m)
                 }
                 Err(e) => Err(e),
             };

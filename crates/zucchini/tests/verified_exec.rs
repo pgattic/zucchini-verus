@@ -1,12 +1,12 @@
-//! Differential tests of the verified applier (`zucchini::apply`, with the
-//! trusted `Disasm` boundary) against the unverified port
-//! (`zucchini::apply_unverified`) on executable patches: PE pairs from the C++
+//! Hostile-input tests of the verified applier (`zucchini::apply`, with the
+//! trusted `Disasm` boundary) on executable patches: PE pairs from the C++
 //! testdata and ELF pairs from `$ZUCCHINI_ELF_TESTDATA` (skipped when unset),
-//! unmodified, mutated, and with hostile old images. Ok bytes and status codes
-//! must agree exactly. Tests that need the C++ oracle live in `zucchini-oracle`.
+//! unmodified, mutated, and with hostile old images. The applier must be total
+//! (no panic), and whenever it succeeds the output must have the size and CRC
+//! stored in the patch header. The comparison of these outcomes with C++ lives
+//! in `zucchini-oracle` (`hostile_patches_agree_crc_fixed`, `hostile_pe_patches_agree`).
 
 use zucchini::crc32::calculate_crc32;
-use zucchini::patch::reader::EnsemblePatchReader;
 
 struct Rng(u64);
 impl Rng {
@@ -43,14 +43,15 @@ fn code(r: &Result<Vec<u8>, zucchini::Error>) -> Option<u8> {
 struct Tally([usize; 5]);
 
 fn agree(old: &[u8], patch: &[u8], t: &mut Tally) {
-    let u = zucchini::apply_unverified(old, patch);
     let v = zucchini::apply(old, patch);
-    match (&u, &v) {
-        (Ok(a), Ok(b)) => assert!(a == b, "Ok bytes differ"),
-        (Err(_), Err(_)) => assert_eq!(code(&u), code(&v), "status mismatch"),
-        _ => panic!("Ok/Err disagreement: unverified {:?}, verified {:?}", code(&u), code(&v)),
+    if let Ok(out) = &v {
+        // T2: a successful apply has the size and CRC of the patch header.
+        assert_eq!(out.len(), u32::from_le_bytes(patch[16..20].try_into().unwrap()) as usize, "new_size");
+        assert_eq!(calculate_crc32(out), u32::from_le_bytes(patch[20..24].try_into().unwrap()), "new_crc");
     }
-    let i = match code(&u) {
+    // Deterministic.
+    assert_eq!(code(&v), code(&zucchini::apply(old, patch)), "status differs between runs");
+    let i = match code(&v) {
         None => 0,
         Some(10) => 1,
         Some(7) => 2,
@@ -62,8 +63,7 @@ fn agree(old: &[u8], patch: &[u8], t: &mut Tally) {
 
 /// Fixes `new_crc` so a mutation can reach the success path.
 fn fix_crc(old: &[u8], patch: &mut [u8]) {
-    let Ok(reader) = EnsemblePatchReader::new(patch) else { return };
-    if let Ok(out) = zucchini::apply::apply_buffer_unchecked(old, &reader) {
+    if let Ok(out) = zucchini::apply::apply_without_new_check(old, patch) {
         let crc = calculate_crc32(&out);
         patch[20..24].copy_from_slice(&crc.to_le_bytes());
     }

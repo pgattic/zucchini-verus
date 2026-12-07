@@ -1,14 +1,84 @@
-//! Port of `disassembler_dex_unittest.cc` plus synthetic-DEX tests.
+//! Port of `disassembler_dex_unittest.cc` plus synthetic-DEX tests, retargeted
+//! at the verified DEX disassembler (`zucchini::disasm::dex_verified`).
 
-use super::*;
+use zucchini::disasm::dex_verified::DisassemblerDex;
+use zucchini::types::{ExecutableType, Reference, TypeTag};
+use zucchini_verified::dex::cursor::{get_sleb128, get_uleb128, skip_leb128};
+use zucchini_verified::dex::instr::find_instruction;
+use zucchini_verified::dex::{
+    HEADER_FILE_SIZE, HEADER_MAP_OFF, TYPE_ANNOTATION_SET_ITEM, TYPE_ANNOTATIONS_DIRECTORY_ITEM,
+    TYPE_CLASS_DEF_ITEM, TYPE_CODE_ITEM, TYPE_FIELD_ID_ITEM, TYPE_METHOD_HANDLE_ITEM,
+    TYPE_METHOD_ID_ITEM, TYPE_PROTO_ID_ITEM, TYPE_STRING_ID_ITEM, TYPE_TYPE_ID_ITEM, TYPE_TYPE_LIST,
+};
+
+const TYPE_HEADER_ITEM: u16 = 0x0000;
+const TYPE_MAP_LIST: u16 = 0x1000;
+const TYPE_STRING_DATA_ITEM: u16 = 0x2002;
+const NUM_POOLS: u8 = 17;
+
+fn rd_u16(b: &[u8], off: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(off..off + 2)?.try_into().ok()?))
+}
+fn rd_u32(b: &[u8], off: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(off..off + 4)?.try_into().ok()?))
+}
+
+#[allow(dead_code)]
+mod ref_type {
+    pub const TYPE_ID_TO_DESCRIPTOR_STRING_ID: u8 = 0;
+    pub const PROTO_ID_TO_SHORTY_STRING_ID: u8 = 1;
+    pub const FIELD_ID_TO_NAME_STRING_ID: u8 = 2;
+    pub const METHOD_ID_TO_NAME_STRING_ID: u8 = 3;
+    pub const CLASS_DEF_TO_SOURCE_FILE_STRING_ID: u8 = 4;
+    pub const CODE_TO_STRING_ID16: u8 = 5;
+    pub const CODE_TO_STRING_ID32: u8 = 6;
+    pub const PROTO_ID_TO_RETURN_TYPE_ID: u8 = 7;
+    pub const FIELD_ID_TO_CLASS_TYPE_ID: u8 = 8;
+    pub const FIELD_ID_TO_TYPE_ID: u8 = 9;
+    pub const METHOD_ID_TO_CLASS_TYPE_ID: u8 = 10;
+    pub const CLASS_DEF_TO_CLASS_TYPE_ID: u8 = 11;
+    pub const CLASS_DEF_TO_SUPER_CLASS_TYPE_ID: u8 = 12;
+    pub const TYPE_LIST_TO_TYPE_ID: u8 = 13;
+    pub const CODE_TO_TYPE_ID: u8 = 14;
+    pub const CODE_TO_PROTO_ID: u8 = 15;
+    pub const METHOD_ID_TO_PROTO_ID: u8 = 16;
+    pub const CODE_TO_FIELD_ID: u8 = 17;
+    pub const METHOD_HANDLE_TO_FIELD_ID: u8 = 18;
+    pub const ANNOTATIONS_DIRECTORY_TO_FIELD_ID: u8 = 19;
+    pub const CODE_TO_METHOD_ID: u8 = 20;
+    pub const METHOD_HANDLE_TO_METHOD_ID: u8 = 21;
+    pub const ANNOTATIONS_DIRECTORY_TO_METHOD_ID: u8 = 22;
+    pub const ANNOTATIONS_DIRECTORY_TO_PARAMETER_METHOD_ID: u8 = 23;
+    pub const CODE_TO_CALL_SITE_ID: u8 = 24;
+    pub const CODE_TO_METHOD_HANDLE: u8 = 25;
+    pub const PROTO_ID_TO_PARAMETERS_TYPE_LIST: u8 = 26;
+    pub const CLASS_DEF_TO_INTERFACES_TYPE_LIST: u8 = 27;
+    pub const ANNOTATIONS_DIRECTORY_TO_PARAMETER_ANNOTATION_SET_REF: u8 = 28;
+    pub const ANNOTATION_SET_REF_LIST_TO_ANNOTATION_SET: u8 = 29;
+    pub const ANNOTATIONS_DIRECTORY_TO_CLASS_ANNOTATION_SET: u8 = 30;
+    pub const ANNOTATIONS_DIRECTORY_TO_FIELD_ANNOTATION_SET: u8 = 31;
+    pub const ANNOTATIONS_DIRECTORY_TO_METHOD_ANNOTATION_SET: u8 = 32;
+    pub const CLASS_DEF_TO_CLASS_DATA: u8 = 33;
+    pub const CODE_TO_REL_CODE8: u8 = 34;
+    pub const CODE_TO_REL_CODE16: u8 = 35;
+    pub const CODE_TO_REL_CODE32: u8 = 36;
+    pub const STRING_ID_TO_STRING_DATA: u8 = 37;
+    pub const ANNOTATION_SET_TO_ANNOTATION: u8 = 38;
+    pub const CLASS_DEF_TO_STATIC_VALUES_ENCODED_ARRAY: u8 = 39;
+    pub const CLASS_DEF_TO_ANNOTATION_DIRECTORY: u8 = 40;
+    pub const CALL_SITE_ID_TO_CALL_SITE: u8 = 41;
+    pub const NUM_TYPES: u8 = 42;
+}
+use ref_type as R;
 
 /// `DisassemblerDexTest.ReferenceGroups`.
 #[test]
 fn reference_groups() {
-    let dis = DisassemblerDex::default();
+    let built = build_dex();
+    let dis = DisassemblerDex::parse(&built.image).expect("parses");
     let groups = dis.reference_groups();
-    let pool_list: Vec<u32> = groups.iter().map(|g| g.pool_tag.value() as u32).collect();
-    let type_list: Vec<u32> = groups.iter().map(|g| g.type_tag.value() as u32).collect();
+    let pool_list: Vec<u32> = groups.iter().map(|g| g.pool_tag.0 as u32).collect();
+    let type_list: Vec<u32> = groups.iter().map(|g| g.type_tag.0 as u32).collect();
 
     // ReferenceType coverage: each element once, in order.
     assert_eq!(R::NUM_TYPES as usize, type_list.len());
@@ -19,39 +89,33 @@ fn reference_groups() {
     assert_eq!(type_list, (0..R::NUM_TYPES as u32).collect::<Vec<_>>());
     // Grouped by pool, in increasing order (repeats / skipped pools are fine).
     assert!(pool_list.windows(2).all(|w| w[0] <= w[1]));
-    assert!(pool_list.iter().all(|&p| p < P::NUM_POOLS as u32));
+    assert!(pool_list.iter().all(|&p| p < NUM_POOLS as u32));
 }
 
 #[test]
 fn opcode_table() {
     // Unused gaps stay unknown.
     for op in [0x3Eu8, 0x43, 0x73, 0x79, 0x7A, 0xE3, 0xF9] {
-        assert!(find_dalvik_instruction(op).is_none(), "{op:#x}");
+        assert!(find_instruction(op).is_none(), "{op:#x}");
     }
     // Variants resolve to the family's first opcode.
-    assert_eq!(find_dalvik_instruction(0x5F).unwrap().opcode, 0x52);
-    assert_eq!(find_dalvik_instruction(0x72).unwrap().opcode, 0x6E);
-    assert_eq!(find_dalvik_instruction(0xE2).unwrap().opcode, 0xD8);
-    assert_eq!(find_dalvik_instruction(0x37).unwrap().opcode, 0x32);
-    assert_eq!(find_dalvik_instruction(0xFF).unwrap().layout, 2);
+    assert_eq!(find_instruction(0x5F).unwrap().opcode, 0x52);
+    assert_eq!(find_instruction(0x72).unwrap().opcode, 0x6E);
+    assert_eq!(find_instruction(0xE2).unwrap().opcode, 0xD8);
+    assert_eq!(find_instruction(0x37).unwrap().opcode, 0x32);
+    assert_eq!(find_instruction(0xFF).unwrap().layout, 2);
 }
 
 #[test]
 fn leb128() {
-    let mut s = Src { img: &[0xE5, 0x8E, 0x26], pos: 0 };
-    assert_eq!(s.get_uleb128(), Some(624485));
-    assert_eq!(s.pos, 3);
-    let mut s = Src { img: &[0x7F], pos: 0 };
-    assert_eq!(s.get_sleb128(), Some(-1));
-    let mut s = Src { img: &[0x80, 0x7F], pos: 0 };
-    assert_eq!(s.get_sleb128(), Some(-128));
+    assert_eq!(get_uleb128(&[0xE5, 0x8E, 0x26], 0), Some((624485, 3)));
+    assert_eq!(get_sleb128(&[0x7F], 0).map(|r| r.0), Some(-1));
+    assert_eq!(get_sleb128(&[0x80, 0x7F], 0).map(|r| r.0), Some(-128));
     // 5 continuation bytes fail.
-    let mut s = Src { img: &[0x80; 8], pos: 0 };
-    assert_eq!(s.get_uleb128(), None);
-    assert!(!s.skip_leb128());
+    assert_eq!(get_uleb128(&[0x80; 8], 0), None);
+    assert!(skip_leb128(&[0x80; 8], 0).is_none());
     // 5th byte's high bits are discarded.
-    let mut s = Src { img: &[0xFF, 0xFF, 0xFF, 0xFF, 0x7F], pos: 0 };
-    assert_eq!(s.get_uleb128(), Some(0xFFFF_FFFF));
+    assert_eq!(get_uleb128(&[0xFF, 0xFF, 0xFF, 0xFF, 0x7F], 0).map(|r| r.0), Some(0xFFFF_FFFF));
 }
 
 // ---------------------------------------------------------------------------

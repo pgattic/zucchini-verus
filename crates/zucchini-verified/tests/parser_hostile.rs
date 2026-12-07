@@ -1,10 +1,14 @@
-//! Differential tests: the verified patch parser (`parse_patch`) against the
-//! unverified `zucchini::patch::reader::EnsemblePatchReader` on valid patches,
-//! mutated patches and garbage. Accept/reject must agree; on accept every
-//! header field, stream buffer and decoded stream must be equal.
+//! Hostile-input tests of the verified patch parser (`parse_patch`) on valid
+//! synthetic and generated patches, mutated patches and garbage. They replace
+//! the former accept/reject comparison against the unverified
+//! `EnsemblePatchReader` (C++ parse behaviour is compared in the oracle crates,
+//! which feed the same kind of mutated patches to C++ and to the verified
+//! `zucchini::apply`). Here: parsing is total and deterministic, and every
+//! accepted patch satisfies the format invariants of `EnsemblePatchReader`:
+//! magic and major version, elements tiling the new file from 0, regions
+//! within the old / new sizes, non-zero lengths, unique pool tags other than
+//! 0xFF, and every stream decodes without panic.
 
-use zucchini::patch::reader::EnsemblePatchReader;
-use zucchini::types::PoolTag;
 use zucchini::varint::{encode_var_int32, encode_var_uint32};
 use zucchini_verified::patch::{PatchReader, parse_patch};
 
@@ -30,123 +34,59 @@ impl Rng {
     }
 }
 
-/// Compares everything observable between the two implementations.
+
+/// Parses `patch` and checks the invariants of an accepted patch.
 fn compare(patch: &[u8]) -> bool {
     let v = parse_patch(patch);
-    let u = EnsemblePatchReader::new(patch);
-    assert_eq!(v.is_some(), u.is_ok(), "accept/reject mismatch on {patch:02x?}");
-    let (Some(v), Ok(u)) = (v, u) else { return false };
-    compare_accepted(&v, &u, patch);
+    assert_eq!(v.is_some(), parse_patch(patch).is_some(), "parse is not deterministic");
+    let Some(v) = v else { return false };
+    check_accepted(&v);
     true
 }
 
-fn compare_accepted(v: &PatchReader<'_>, u: &EnsemblePatchReader<'_>, patch: &[u8]) {
-    let uh = u.header();
-    assert_eq!(v.header.magic, uh.magic);
-    assert_eq!(v.header.major_version, uh.major_version);
-    assert_eq!(v.header.minor_version, uh.minor_version);
-    assert_eq!(v.header.old_size, uh.old_size);
-    assert_eq!(v.header.old_crc, uh.old_crc);
-    assert_eq!(v.header.new_size, uh.new_size);
-    assert_eq!(v.header.new_crc, uh.new_crc);
-    assert_eq!(v.elements.len(), u.elements().len(), "{patch:02x?}");
-    for (ve, ue) in v.elements.iter().zip(u.elements()) {
-        let em = ue.element_match();
-        assert_eq!(ve.em.old_offset as usize, em.old_element.offset);
-        assert_eq!(ve.em.old_length as usize, em.old_element.size);
-        assert_eq!(ve.em.new_offset as usize, em.new_element.offset);
-        assert_eq!(ve.em.new_length as usize, em.new_element.size);
-        assert_eq!(ve.em.exe_type, em.old_element.exe_type.to_u32());
-        assert_eq!(ve.em.exe_type, em.new_element.exe_type.to_u32());
-
-        let ueq = ue.equivalence_source();
-        assert_eq!(ve.src_skip, ueq.src_skip());
-        assert_eq!(ve.dst_skip, ueq.dst_skip());
-        assert_eq!(ve.copy_count, ueq.copy_count());
-        assert_eq!(ve.extra_data, ue.extra_data_source().extra_data());
-        let urd = ue.raw_delta_source();
-        assert_eq!(ve.raw_delta_skip, urd.raw_delta_skip());
-        assert_eq!(ve.raw_delta_diff, urd.raw_delta_diff());
-        assert_eq!(ve.reference_delta, ue.reference_delta_source().reference_delta());
-
-        // Pools: the unverified reader exposes them by tag (absent = empty).
-        for (j, p) in ve.pools.iter().enumerate() {
+fn check_accepted(v: &PatchReader<'_>) {
+    assert_eq!(v.header.magic, 0x6363_755A);
+    assert_eq!(v.header.major_version, 2);
+    let mut cur = 0u64;
+    for e in &v.elements {
+        let em = e.em;
+        assert!(em.old_length > 0 && em.new_length > 0);
+        assert!(em.old_offset as u64 + em.old_length as u64 <= v.header.old_size as u64);
+        assert_eq!(em.new_offset as u64, cur);
+        cur += em.new_length as u64;
+        assert!(cur <= v.header.new_size as u64);
+        for (j, p) in e.pools.iter().enumerate() {
             assert!(p.tag != 0xFF);
-            assert!(ve.pools[..j].iter().all(|q| q.tag != p.tag));
-            assert_eq!(p.buf, ue.extra_target_source(PoolTag(p.tag)).extra_targets());
+            assert!(e.pools[..j].iter().all(|q| q.tag != p.tag));
         }
-        for tag in 0..=255u8 {
-            if !ve.pools.iter().any(|p| p.tag == tag) {
-                assert!(ue.extra_target_source(PoolTag(tag)).extra_targets().is_empty());
-            }
-        }
-
-        compare_streams(ve, ue);
+        check_streams(e);
     }
+    assert_eq!(cur, v.header.new_size as u64);
 }
 
-fn compare_streams(ve: &zucchini_verified::patch::ElementReader<'_>, ue: &zucchini::patch::reader::PatchElementReader<'_>) {
-    // Equivalences.
-    let mut a = ve.equivalence_source();
-    let mut b = ue.equivalence_source();
-    loop {
-        let (x, y) = (a.get_next(), b.get_next());
-        assert_eq!(
-            x.map(|e| (e.src_offset, e.dst_offset, e.length)),
-            y.map(|e| (e.src_offset, e.dst_offset, e.length))
-        );
-        if y.is_none() {
-            break;
-        }
-    }
-    assert_eq!(a.done(), b.done());
-    // Extra data, in chunks of a few sizes.
+fn check_streams(e: &zucchini_verified::patch::ElementReader<'_>) {
+    let mut a = e.equivalence_source();
+    while a.get_next().is_some() {}
+    let _ = a.done();
     for chunk in [0u32, 1, 3, 7, 1000] {
-        let mut a = ve.extra_data_source();
-        let mut b = ue.extra_data_source();
+        let mut x = e.extra_data_source();
         for _ in 0..40 {
-            let (x, y) = (a.get_next(chunk), b.get_next(chunk));
-            assert_eq!(x, y);
-            assert_eq!(a.done(), b.done());
-            if y.is_none() {
+            if x.get_next(chunk).is_none() {
                 break;
             }
         }
+        let _ = x.done();
     }
-    // Raw deltas.
-    let mut a = ve.raw_delta_source();
-    let mut b = ue.raw_delta_source();
-    loop {
-        let (x, y) = (a.get_next(), b.get_next());
-        assert_eq!(x.map(|d| (d.copy_offset, d.diff)), y.map(|d| (d.copy_offset, d.diff)));
-        if y.is_none() {
-            break;
-        }
-    }
-    assert_eq!(a.done(), b.done());
-    // Reference deltas.
-    let mut a = ve.reference_delta_source();
-    let mut b = ue.reference_delta_source();
-    loop {
-        let (x, y) = (a.get_next(), b.get_next());
-        assert_eq!(x, y);
-        if y.is_none() {
-            break;
-        }
-    }
-    assert_eq!(a.done(), b.done());
-    // Targets, per pool.
-    for (i, p) in ve.pools.iter().enumerate() {
-        let mut a = ve.target_source(i);
-        let mut b = ue.extra_target_source(PoolTag(p.tag));
-        loop {
-            let (x, y) = (a.get_next(), b.get_next());
-            assert_eq!(x, y);
-            if y.is_none() {
-                break;
-            }
-        }
-        assert_eq!(a.done(), b.done());
+    let mut r = e.raw_delta_source();
+    while r.get_next().is_some() {}
+    let _ = r.done();
+    let mut d = e.reference_delta_source();
+    while d.get_next().is_some() {}
+    let _ = d.done();
+    for i in 0..e.pools.len() {
+        let mut t = e.target_source(i);
+        while t.get_next().is_some() {}
+        let _ = t.done();
     }
 }
 
@@ -386,7 +326,7 @@ fn mutate(rng: &mut Rng, base: &[u8], lay: Option<&Layout>) -> Vec<u8> {
 }
 
 #[test]
-fn known_valid_synthetic_patches_agree() {
+fn known_valid_synthetic_patches_ok() {
     let mut rng = Rng(0x5EED_0001_0000_0001);
     for _ in 0..500 {
         let (p, _) = synth_patch(&mut rng);
@@ -395,7 +335,7 @@ fn known_valid_synthetic_patches_agree() {
 }
 
 #[test]
-fn generated_raw_patches_agree() {
+fn generated_raw_patches_ok() {
     let mut rng = Rng(0x5EED_0002_0000_0002);
     for _ in 0..150 {
         let (old, new) = random_files(&mut rng);
@@ -412,7 +352,7 @@ fn generated_raw_patches_agree() {
 }
 
 #[test]
-fn mutated_synthetic_patches_agree() {
+fn mutated_synthetic_patches_ok() {
     let mut rng = Rng(0x5EED_0003_0000_0003);
     let mut accepted = 0usize;
     let mut total = 0usize;
@@ -430,7 +370,7 @@ fn mutated_synthetic_patches_agree() {
 }
 
 #[test]
-fn garbage_agrees() {
+fn garbage_ok() {
     let mut rng = Rng(0x5EED_0004_0000_0004);
     for _ in 0..20_000 {
         let n = rng.below(200) as usize;

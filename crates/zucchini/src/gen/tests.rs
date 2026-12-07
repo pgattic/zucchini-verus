@@ -1,7 +1,6 @@
 //! Tests for the raw generation path.
 
 use super::*;
-use crate::patch::reader::EnsemblePatchReader;
 
 pub(crate) struct Rng(pub u64);
 impl Rng {
@@ -26,15 +25,16 @@ fn serialize(w: &EnsemblePatchWriter) -> Vec<u8> {
 
 /// Test-only reconstruction of `new` from `old` and a parsed raw patch.
 fn reconstruct(old: &[u8], patch: &[u8]) -> Vec<u8> {
-    let reader = EnsemblePatchReader::new(patch).expect("patch must parse");
-    assert!(reader.check_old_file(old));
-    let mut new = vec![0u8; reader.header().new_size as usize];
-    for el in reader.elements() {
-        let old_el = el.old_element();
-        let new_el = el.new_element();
-        assert_eq!(el.element_match().exe_type(), ExecutableType::NoOp);
-        let old_sub = &old[old_el.offset..old_el.offset + old_el.size];
-        let new_sub = &mut new[new_el.offset..new_el.offset + new_el.size];
+    let reader = zucchini_verified::patch::parse_patch(patch).expect("patch must parse");
+    let h = reader.header;
+    assert!(old.len() == h.old_size as usize && crate::crc32::calculate_crc32(old) == h.old_crc);
+    let mut new = vec![0u8; h.new_size as usize];
+    for el in &reader.elements {
+        let (old_off, old_len) = (el.em.old_offset as usize, el.em.old_length as usize);
+        let (new_off, new_len) = (el.em.new_offset as usize, el.em.new_length as usize);
+        assert_eq!(ExecutableType::from_u32(el.em.exe_type), ExecutableType::NoOp);
+        let old_sub = &old[old_off..old_off + old_len];
+        let new_sub = &mut new[new_off..new_off + new_len];
         let mut eqs = el.equivalence_source();
         let mut extra = el.extra_data_source();
         let mut raw = el.raw_delta_source();
@@ -67,7 +67,7 @@ fn reconstruct(old: &[u8], patch: &[u8]) -> Vec<u8> {
         assert!(raw.done());
         assert!(el.reference_delta_source().done());
     }
-    assert!(reader.check_new_file(&new));
+    assert!(new.len() == h.new_size as usize && crate::crc32::calculate_crc32(&new) == h.new_crc);
     new
 }
 
@@ -113,13 +113,13 @@ fn raw_delta_and_extra_data_content() {
     new.extend_from_slice(b"TAIL-DATA");
     let w = generate_buffer_raw(&old, &new).unwrap();
     let patch = serialize(&w);
-    let reader = EnsemblePatchReader::new(&patch).unwrap();
-    let el = &reader.elements()[0];
+    let reader = zucchini_verified::patch::parse_patch(&patch).unwrap();
+    let el = &reader.elements[0];
     let mut raw = el.raw_delta_source();
     let d = raw.get_next().unwrap();
     assert_eq!((d.copy_offset, d.diff), (50, 3));
     assert!(raw.get_next().is_none());
-    assert_eq!(el.extra_data_source().extra_data(), b"TAIL-DATA");
+    assert_eq!(el.extra_data, b"TAIL-DATA");
     assert_eq!(reconstruct(&old, &patch), new);
 }
 

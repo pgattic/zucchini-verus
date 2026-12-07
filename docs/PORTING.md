@@ -37,32 +37,18 @@ decisions and the non-obvious C++ semantics that a faithful port must keep.
 | `varint.rs` | `patch_utils.h` (Encode/DecodeVarUInt/VarInt) |
 | `buffer_source.rs` | `buffer_source.cc` (only what the patch reader needs: get LE u8/u16/u32/i8, get_region, skip, is_empty, remaining) |
 | `patch/header.rs` | `patch_utils.h` (PatchHeader 24 bytes, PatchElementHeader 22 bytes), version constants from `version_info.h` |
-| `patch/reader.rs` | `patch_reader.{h,cc}` |
+| `patch/reader.rs` | `patch_reader.{h,cc}` (element streams and `PatchElementReader`; the ensemble reader is the verified `zucchini_verified::patch::parse_patch`) |
 | `patch/writer.rs` | `patch_writer.{h,cc}` |
 | `offset_mapper.rs` | `OffsetMapper` in `equivalence_map.{h,cc}` |
 | `target_pool.rs` | `target_pool.{h,cc}` |
-| `disasm/mod.rs`, `disasm/noop.rs` | `disassembler.h`, `disassembler_no_op.*` |
-| `disasm/address_translator.rs` | `address_translator.{h,cc}` |
-| `disasm/type_win_pe.rs` | `type_win_pe.h` |
-| `disasm/reloc_win32.rs` | `reloc_win32.{h,cc}` |
-| `disasm/abs32_utils.rs` | `abs32_utils.{h,cc}` |
-| `disasm/rel32_finder.rs` | `rel32_finder.{h,cc}` (x86/x64 only) |
-| `disasm/rel32_finder_arm.rs` | `rel32_finder.{h,cc}` ARM parts (`Rel32FinderArm`, `Rel32FinderAArch32` ARM+THUMB2, `Rel32FinderAArch64`) |
-| `disasm/arm_utils.rs` (+ `arm_utils/tests.rs`) | `arm_utils.{h,cc}` (AArch32 A24/T8/T11/T20/T24, AArch64 Immd14/19/26, `ArmAddrTraits`) |
-| `disasm/rel32_utils_arm.rs` | `rel32_utils.{h,cc}` ARM parts (`Rel32ReaderArm`, `Rel32WriterArm`, `arm_copy_disp`, `Rel32MixerArm`, `ReferenceMixer`) |
-| `disasm/rel32_utils.rs` | `rel32_utils.{h,cc}` (x86 parts) |
-| `disasm/win32.rs` | `disassembler_win32.{h,cc}` (x86 + x64): `UnverifiedWin32`, differential reference only (Phase 6) |
+| `disasm/mod.rs`, `disasm/noop.rs` | `disassembler.h`, `disassembler_no_op.*` (plus `ReferenceWriter`, `ReferenceMixer`, `MixedReference`) |
 | `disasm/win32_verified.rs` | adapter over `zucchini_verified::pe::win32` (the Verus-verified Win32 disassembler used by `Disassembler::Win32X86/X64`) |
-| `disasm/type_elf.rs` | `type_elf.h` (constants, Elf32/Elf64 header readers into normalized structs) |
-| `disasm/reloc_elf.rs` | `reloc_elf.{h,cc}` (`SectionDimensionsElf`, `RelocReaderElf`, `RelocWriterElf`) |
-| `disasm/elf.rs` | `disassembler_elf.{h,cc}`: `DisassemblerElf<T: ElfTraits>` base with the `ElfArch` hook trait (`parse_exec_section`, `post_process_rel32`), `DisassemblerElfIntel` (ElfX86 / ElfX64, now `UnverifiedElfX86/X64`); the whole file is a differential reference since Phase 7 (production uses `elf_verified.rs`) |
 | `disasm/elf_verified.rs` | adapter over `zucchini_verified::elf` and `::arm` (the Verus-verified ELF disassemblers used by `Disassembler::ElfX86/ElfX64/ElfAArch32/ElfAArch64`, the verified mixer, plus `detect_elf`) |
-| `disasm/elf_arm.rs` | `disassembler_elf.{h,cc}` ARM parts (differential reference since 7c): `ElfAArch32Traits` / `ElfAArch64Traits`, `DisassemblerElfArm<T>` (`UnverifiedElfAArch32` / `UnverifiedElfAArch64`), `is_exec_section_thumb2`, `make_mixer` (`MakeMixRel32`) |
-| `disasm/type_ztf.rs`, `disasm/ztf.rs` (+ `ztf/tests.rs`) | `type_ztf.h`, `disassembler_ztf.{h,cc}` + unittest (Phase 10b: `ZtfTranslator`, `ZtfParser`, `ZtfWriter`, `UnverifiedZtf`; differential reference since 10d) |
-| `disasm/ztf_verified.rs` | adapter over `zucchini_verified::ztf` (Phase 10d-ZTF, used by `Disassembler::Ztf`, `detect_ztf`) |
+| `disasm/dex_verified.rs`, `disasm/ztf_verified.rs` | adapters over `zucchini_verified::dex` and `::ztf` (used by `Disassembler::Dex/Ztf`, `detect_dex/ztf`) |
+| removed in Phase 12 | `disasm/{address_translator,type_win_pe,reloc_win32,abs32_utils,rel32_finder,rel32_finder_arm,arm_utils,rel32_utils_arm,rel32_utils,win32,type_elf,reloc_elf,elf,elf_arm,type_dex,dex,type_ztf,ztf}.rs`: the unverified ports (`UnverifiedWin32`, `UnverifiedElf*`, `UnverifiedZtf`, unverified DEX) and their helpers; the C++ counterparts (`address_translator`, `abs32_utils`, `reloc_win32`, `rel32_finder`, `rel32_utils`, `arm_utils`, `type_*`, `disassembler_*`) live only in `crates/zucchini-verified/src/{pe,elf,arm,dex,ztf}/`. Their ported unit tests run against the verified code: `zucchini-verified/tests/{pe_unit,pe_finder_unit,elf_reloc_unit,arm_utils_unit,arm_rel32_unit}.rs`, `zucchini/tests/{disasm_unit,dex_unit,ztf_unit}.rs` |
 | `crates/zucchini-verified/src/{pe,elf,arm}/` | Verus-verified disassemblers (PE Phase 6; ELF base + Intel 7a, ARM utilities / finders / readers / writers / mixer 7b, `elf/arm.rs` ARM disassembler 7c); `Disassembler` uses them through `disasm/{win32,elf}_verified.rs` |
 | `gen/std_sort.rs` | libstdc++ `std::sort` (introsort), used where C++ sorts without a tie-break |
-| `apply.rs` | `zucchini_apply.cc` |
+| `apply.rs` | `zucchini_apply.cc` (delegates to the verified applier; `apply_without_new_check` is a test-only helper) |
 | `gen/suffix_array.rs` | `suffix_array.h` (SA-IS + naive + SuffixLowerBound) |
 | `gen/image_index.rs`, `gen/reference_set.rs`, `gen/encoded_view.rs` | `image_index.*`, `reference_set.*`, `encoded_view.*` |
 | `gen/binary_data_histogram.rs` | `binary_data_histogram.*` |
@@ -72,7 +58,7 @@ decisions and the non-obvious C++ semantics that a faithful port must keep.
 | `element_detection.rs` | `element_detection.{h,cc}` (WIN + ELF x86/x64/AArch32/AArch64; `ElementFinder`, `detect_element_from_disassembler`, `make_disassembler_*`) |
 | `gen/mod.rs` | `zucchini_gen.cc` (raw + executable paths incl. `ReferenceMixers` in `generate_raw_delta`, `generate_buffer_common`; `generate_buffer_with` = `GenerateBuffer(options)`, `generate_buffer_imposed`) |
 | `gen/imposed_ensemble_matcher.rs` | `imposed_ensemble_matcher.{h,cc}` (`ImposedMatchParser`, `ImposedEnsembleMatcher`; detector passed as `Fn(&[u8]) -> Option<Element>`) |
-| `lib.rs` | public API: `apply` (verified apply, all patches), `generate_raw_patch` and `generate_patch` (both certified by `certify`), `generate_patch_with(GenerateOptions { raw, imposed_matches, start_scan_at })` (certified), `generate_patch_unchecked`, `apply_unverified` (differential reference) |
+| `lib.rs` | public API: `apply` (verified apply, all patches), `generate_raw_patch` and `generate_patch` (both certified by `certify`), `generate_patch_with(GenerateOptions { raw, imposed_matches, start_scan_at })` (certified), `generate_patch_unchecked` |
 
 CLI crate `crates/zucchini-cli` (binary `zucchini`) mirrors `main_utils.cc`:
 `-gen <old> <new> <patch> [-raw] [-keep] [-start-scan-at=#] [-impose=...]`, `-apply <old> <patch> <new> [-keep]`,

@@ -154,7 +154,8 @@
           # C++ Zucchini tree (the zucchini-sys pin): testdata and sources to read.
           ZUCCHINI_REFERENCE_DIR = zucchiniReference;
           shellHook = ''
-            if [ ! -e reference/chromium-zucchini ] || [ -L reference/chromium-zucchini ]; then
+            # Only at the repo root (where flake.nix is), never in subdirectories.
+            if [ -f flake.nix ] && { [ ! -e reference/chromium-zucchini ] || [ -L reference/chromium-zucchini ]; }; then
               mkdir -p reference 2>/dev/null && ln -sfn "$ZUCCHINI_REFERENCE_DIR" reference/chromium-zucchini 2>/dev/null || true
             fi
           '';

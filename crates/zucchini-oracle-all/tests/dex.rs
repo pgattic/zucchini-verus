@@ -4,11 +4,11 @@
 //! DEX fixtures come from `$ZUCCHINI_DEX_TESTDATA` (skipped with a note when unset); ELF composites
 //! additionally need `$ZUCCHINI_ELF_TESTDATA`. Since 10d the verified dispatcher knows DEX: `zucchini::apply`
 //! (verified) applies C++- and Rust-generated DEX patches and certified generation no longer falls back; the
-//! uncertified generator and `apply_unverified` stay as the differential reference.
+//! uncertified generator stays as the differential reference.
 
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use zucchini::{Formats, GenerateOptions, apply_unverified, generate_patch_with_uncertified};
+use zucchini::{Formats, GenerateOptions, generate_patch_with_uncertified};
 use zucchini_oracle_all::{cpp_apply, cpp_generate};
 
 struct Rng(u64);
@@ -95,10 +95,6 @@ fn check_gen(name: &str, old: &[u8], new: &[u8]) -> R {
     let cpp_ms = t.elapsed().as_millis();
     let out = cpp_apply(old, &rust).unwrap_or_else(|rc| panic!("{name}: C++ apply of Rust patch failed {rc}"));
     assert!(out == new, "{name}: C++ apply of Rust patch differs from new");
-    let out = apply_unverified(old, &rust).unwrap_or_else(|e| panic!("{name}: unverified apply of Rust patch failed: {e}"));
-    assert!(out == new, "{name}: unverified apply of Rust patch differs");
-    let out = apply_unverified(old, &cpp).unwrap_or_else(|e| panic!("{name}: unverified apply of C++ patch failed: {e}"));
-    assert!(out == new, "{name}: unverified apply of C++ patch differs");
     // Verified apply (DEX supported since 10d) of both patches.
     let out = zucchini::apply(old, &rust).unwrap_or_else(|e| panic!("{name}: verified apply of Rust patch failed: {e:?}"));
     assert!(out == new, "{name}: verified apply of Rust patch differs");
@@ -177,7 +173,7 @@ fn u32_at(b: &[u8], at: usize) -> usize {
 
 /// DEX-structure aware same-size mutations.
 fn mutate_dex_variants(rng: &mut Rng, new: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
-    let d = zucchini::disasm::dex::DisassemblerDex::parse(new).expect("fixture parses");
+    let d = zucchini::disasm::dex_verified::DisassemblerDex::parse(new).expect("fixture parses");
     let file_size = d.size();
     let mut out = Vec::new();
     // Byte flips inside code items (instruction stream).
@@ -312,7 +308,7 @@ fn dex_composites_byte_identical() {
     run_cases("composites", composites());
 }
 
-/// C++ all-on patches of mutants apply under the unverified Rust applier.
+/// C++ all-on patches of mutants apply under the verified Rust applier.
 #[test]
 fn cpp_gen_rust_apply_dex_mutants() {
     skip_without_data!();
@@ -322,7 +318,7 @@ fn cpp_gen_rust_apply_dex_mutants() {
     let mut n = 0;
     for (kind, m) in mutate_dex_variants(&mut rng, &new) {
         let patch = cpp_generate(&old, &m, false).unwrap();
-        let out = apply_unverified(&old, &patch).unwrap_or_else(|e| panic!("{kind}: apply failed: {e}"));
+        let out = zucchini::apply(&old, &patch).unwrap_or_else(|e| panic!("{kind}: apply failed: {e}"));
         assert!(out == m, "{kind}: output differs");
         n += 1;
     }
@@ -434,20 +430,17 @@ fn run_hostile_patches(tag: &str, bases_in: &[Base<'_>], seed: u64, per_base: us
                 }
             }
             cases += 1;
-            let Ok(reader) = zucchini::patch::reader::EnsemblePatchReader::new(&m) else { continue };
-            let rust = match zucchini::apply::apply_buffer_unchecked(old, &reader) {
+            let unchecked = zucchini::apply::apply_without_new_check(old, &m);
+            if matches!(&unchecked, Err(e) if e.status.code() == 4) {
+                continue; // PatchReadError: the parser rejects
+            }
+            let rust = match unchecked {
                 Ok(out) => {
                     m[20..24].copy_from_slice(&zucchini::crc32::calculate_crc32(&out).to_le_bytes());
-                    apply_unverified(old, &m)
+                    zucchini::apply(old, &m)
                 }
                 Err(e) => Err(e),
             };
-            // The verified apply must agree with the unverified one.
-            match (&rust, zucchini::apply(old, &m)) {
-                (Ok(a), Ok(b)) if *a == b => {}
-                (Err(_), Err(_)) => {}
-                (r, v) => bad.push(format!("{name} case {k}: verified apply disagrees (unverified ok={}, verified ok={})", r.is_ok(), v.is_ok())),
-            }
             let cpp = worker.apply(old, &m);
             let label = format!("{name} case {k}");
             match (&rust, cpp) {
@@ -489,12 +482,7 @@ fn run_hostile_old_images(tag: &str, bases: &[Base<'_>], seed: u64, per_base: us
             let mut p = patch.clone();
             p[12..16].copy_from_slice(&zucchini::crc32::calculate_crc32(&o).to_le_bytes());
             cases += 1;
-            let rust = apply_unverified(&o, &p);
-            match (&rust, zucchini::apply(&o, &p)) {
-                (Ok(a), Ok(b)) if *a == b => {}
-                (Err(_), Err(_)) => {}
-                (r, v) => bad.push(format!("{name} case {k}: verified apply disagrees (unverified ok={}, verified ok={})", r.is_ok(), v.is_ok())),
-            }
+            let rust = zucchini::apply(&o, &p);
             let cpp = worker.apply(&o, &p);
             let label = format!("{name} case {k}");
             match (&rust, cpp) {
@@ -556,8 +544,8 @@ fn dex_perf_binaryeye() {
     eprintln!("PERF binaryeye 181->182 ({} bytes): rust {} ms, C++ {} ms, identical={}", new.len(), r.rust_ms, r.cpp_ms, r.identical);
 }
 
-/// Apply time of the verified applier (DEX through `zucchini_verified::dex`) vs the unverified
-/// reference on the 3 MB binaryeye pair (`cargo test --release ... -- --nocapture` for real numbers).
+/// Apply time of the verified applier (DEX through `zucchini_verified::dex`) on the 3 MB
+/// binaryeye pair (`cargo test --release ... -- --nocapture` for real numbers).
 #[test]
 fn dex_apply_perf_binaryeye() {
     skip_without_data!();
@@ -574,11 +562,5 @@ fn dex_apply_perf_binaryeye() {
         best
     };
     let verified = best(&|| zucchini::apply(&old, &patch).unwrap());
-    let unverified = best(&|| apply_unverified(&old, &patch).unwrap());
-    eprintln!(
-        "PERF apply binaryeye 181->182 (best of 5): verified {} us, unverified {} us, ratio {:.2}",
-        verified,
-        unverified,
-        verified as f64 / unverified as f64
-    );
+    eprintln!("PERF apply binaryeye 181->182 (best of 5): verified {verified} us");
 }

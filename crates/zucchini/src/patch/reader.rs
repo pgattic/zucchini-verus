@@ -3,11 +3,10 @@
 use std::collections::BTreeMap;
 
 use crate::buffer_source::BufferSource;
-use crate::crc32::calculate_crc32;
-use crate::patch::header::{MAGIC, PatchElementHeader, PatchHeader, RawDeltaUnit};
+use crate::patch::header::{PatchElementHeader, RawDeltaUnit};
 use crate::status::{Error, Status};
 use crate::types::{
-    Element, ElementMatch, ExecutableType, MAJOR_VERSION, NO_POOL_TAG, Offset, PoolTag,
+    Element, ElementMatch, ExecutableType, NO_POOL_TAG, Offset, PoolTag,
     disassembler_version_of_type, range_is_bounded,
 };
 use crate::varint::{decode_var_int32, decode_var_uint32};
@@ -388,81 +387,5 @@ impl<'a> PatchElementReader<'a> {
     /// Extra targets for `tag`; empty if absent.
     pub fn extra_target_source(&self, tag: PoolTag) -> TargetSource<'a> {
         self.extra_targets.get(&tag).cloned().unwrap_or_default()
-    }
-}
-
-/// Reader for an ensemble patch: a header plus a list of elements.
-#[derive(Debug, Clone)]
-pub struct EnsemblePatchReader<'a> {
-    buffer: &'a [u8],
-    header: PatchHeader,
-    elements: Vec<PatchElementReader<'a>>,
-}
-
-impl<'a> EnsemblePatchReader<'a> {
-    /// Parses and validates the whole patch in `buffer`.
-    pub fn new(buffer: &'a [u8]) -> Result<Self, Error> {
-        let mut source = BufferSource::new(buffer);
-        let header = PatchHeader::read(&mut source)
-            .ok_or(read_err("Impossible to read header from source."))?;
-        if header.magic != MAGIC {
-            return Err(read_err("Patch contains invalid magic."));
-        }
-        if header.major_version != MAJOR_VERSION {
-            return Err(read_err("Patch major version doesn't match."));
-        }
-        let element_count = source
-            .get_u32()
-            .ok_or(read_err("Impossible to read element_count from source."))?;
-
-        let mut elements = Vec::new();
-        let mut current_dst_offset: Offset = 0;
-        let mut i = 0u32;
-        while i < element_count {
-            let element = PatchElementReader::parse(&mut source)?;
-            if !element.old_element().fits_in(header.old_size as usize)
-                || !element.new_element().fits_in(header.new_size as usize)
-            {
-                return Err(read_err("Invalid element encountered."));
-            }
-            if element.new_element().offset != current_dst_offset as usize {
-                return Err(read_err("Invalid element encountered."));
-            }
-            current_dst_offset = element.new_element().end_offset();
-            elements.push(element);
-            i += 1;
-        }
-        if current_dst_offset != header.new_size {
-            return Err(read_err("Patch elements don't fully cover new image file."));
-        }
-        if !source.is_empty() {
-            return Err(read_err("Patch was not fully consumed."));
-        }
-        Ok(EnsemblePatchReader { buffer, header, elements })
-    }
-
-    /// Checks the old image's size and CRC32 against the header.
-    pub fn check_old_file(&self, old_image: &[u8]) -> bool {
-        old_image.len() == self.header.old_size as usize
-            && calculate_crc32(old_image) == self.header.old_crc
-    }
-
-    /// Checks the new image's size and CRC32 against the header.
-    pub fn check_new_file(&self, new_image: &[u8]) -> bool {
-        new_image.len() == self.header.new_size as usize
-            && calculate_crc32(new_image) == self.header.new_crc
-    }
-
-    /// The serialized patch this reader was parsed from.
-    pub fn patch_bytes(&self) -> &'a [u8] {
-        self.buffer
-    }
-
-    pub fn header(&self) -> &PatchHeader {
-        &self.header
-    }
-
-    pub fn elements(&self) -> &[PatchElementReader<'a>] {
-        &self.elements
     }
 }

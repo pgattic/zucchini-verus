@@ -1,222 +1,16 @@
-//! Port of `zucchini_apply.cc`. Every C++ `CHECK` becomes `Err(Fatal)`.
-//!
-//! Two implementations live here:
-//!
-//! - **Verified path** (`apply_buffer`, `zucchini::apply`): every patch is
-//!   delegated to `zucchini_verified::apply::apply` (`VerifiedDisassembler`),
-//!   which is formally verified to be total (T1), to produce output of the
-//!   header's size and CRC (T2) and to equal `apply_spec` in bytes and status
-//!   (T3). Executable elements go through the trusted `Disasm` boundary
-//!   (`disasm_link.rs` in the verified crate); see `docs/PHASE8.md`.
-//! - **Unverified path** (`apply_buffer_unchecked`, `apply_buffer_unverified`):
-//!   the straightforward port below, kept as the reference implementation of
-//!   the differential tests.
+//! `zucchini_apply.cc`: every patch is delegated to `zucchini_verified::apply::apply`
+//! (`VerifiedDisassembler`), which is formally verified to be total (T1), to produce
+//! output of the header's size and CRC (T2) and to equal `apply_spec` in bytes and
+//! status (T3). Executable elements go through the trusted `Disasm` boundary
+//! (`disasm_link.rs` in the verified crate); see `docs/PHASE8.md`.
 
-use std::collections::BTreeMap;
-
-use crate::disasm::{Disassembler, ReferenceTypeTraits};
-use crate::offset_mapper::OffsetMapper;
-use crate::patch::reader::{EnsemblePatchReader, PatchElementReader};
 use crate::status::{Error, Status};
-use crate::target_pool::TargetPool;
-use crate::types::{ExecutableType, Offset, PoolTag};
 
 fn fatal(reason: &'static str) -> Error {
     Error::new(Status::Fatal, reason)
 }
 
-/// Copies extra data and equivalences from `old_image` into `new_image`.
-pub fn apply_equivalence_and_extra_data(
-    old_image: &[u8],
-    patch_reader: &PatchElementReader<'_>,
-    new_image: &mut [u8],
-) -> Result<(), Error> {
-    let mut equiv_source = patch_reader.equivalence_source();
-    let mut extra_source = patch_reader.extra_data_source();
-    let mut dst_it = 0usize;
-
-    while let Some(eq) = equiv_source.get_next() {
-        let next_dst = eq.dst_offset as usize;
-        if next_dst < dst_it || next_dst > new_image.len() {
-            return Err(fatal("Equivalence destination out of order or out of bounds"));
-        }
-        let gap = (next_dst - dst_it) as Offset;
-        let extra = extra_source.get_next(gap).ok_or(fatal("Error reading extra_data"))?;
-        if extra.len() != gap as usize {
-            return Err(fatal("Error reading extra_data"));
-        }
-        new_image[dst_it..next_dst].copy_from_slice(extra);
-
-        let src = eq.src_offset as usize;
-        let len = eq.length as usize;
-        let src_end = src.checked_add(len).ok_or(fatal("Equivalence source overflow"))?;
-        let dst_end = next_dst.checked_add(len).ok_or(fatal("Equivalence dest overflow"))?;
-        if src_end > old_image.len() || dst_end > new_image.len() {
-            return Err(fatal("Equivalence out of bounds"));
-        }
-        new_image[next_dst..dst_end].copy_from_slice(&old_image[src..src_end]);
-        dst_it = dst_end;
-    }
-    let gap = u32::try_from(new_image.len() - dst_it).map_err(|_| fatal("Image too large"))?;
-    let extra = extra_source.get_next(gap).ok_or(fatal("Error reading extra_data"))?;
-    if extra.len() != gap as usize {
-        return Err(fatal("Error reading extra_data"));
-    }
-    new_image[dst_it..].copy_from_slice(extra);
-    if !equiv_source.done() || !extra_source.done() {
-        return Err(fatal("Found trailing equivalence and extra_data"));
-    }
-    Ok(())
-}
-
-/// Adds raw byte deltas into `new_image`.
-pub fn apply_raw_delta(patch_reader: &PatchElementReader<'_>, new_image: &mut [u8]) -> Result<(), Error> {
-    let mut equiv_source = patch_reader.equivalence_source();
-    let mut delta_source = patch_reader.raw_delta_source();
-    let mut equivalence = equiv_source.get_next();
-    let mut base_copy_offset: Offset = 0;
-    while let Some(delta) = delta_source.get_next() {
-        while let Some(eq) = equivalence {
-            let end = base_copy_offset.checked_add(eq.length).ok_or(fatal("Raw delta overflow"))?;
-            if end <= delta.copy_offset {
-                base_copy_offset = end;
-                equivalence = equiv_source.get_next();
-            } else {
-                break;
-            }
-        }
-        let eq = equivalence.ok_or(fatal("Error reading equivalences"))?;
-        if delta.copy_offset < base_copy_offset {
-            return Err(fatal("Raw delta before equivalence"));
-        }
-        let rel = delta.copy_offset - base_copy_offset;
-        if rel >= eq.length {
-            return Err(fatal("Raw delta beyond equivalence"));
-        }
-        let idx = (eq.dst_offset as usize)
-            .checked_add(rel as usize)
-            .ok_or(fatal("Raw delta overflow"))?;
-        let slot = new_image.get_mut(idx).ok_or(fatal("Raw delta out of bounds"))?;
-        *slot = slot.wrapping_add(delta.diff as u8);
-    }
-    if !delta_source.done() {
-        return Err(fatal("Found trailing raw_delta"));
-    }
-    Ok(())
-}
-
-/// Corrects reference targets in `new_image` using the reference deltas.
-pub fn apply_references_correction(
-    exe_type: ExecutableType,
-    old_image: &[u8],
-    patch: &PatchElementReader<'_>,
-    new_image: &mut [u8],
-) -> Result<(), Error> {
-    let mut old_disasm = Disassembler::make(old_image, exe_type)
-        .ok_or(fatal("Failed to create Disassembler"))?;
-    let mut new_disasm = Disassembler::make(new_image, exe_type)
-        .ok_or(fatal("Failed to create Disassembler"))?;
-    if old_disasm.size() != old_image.len() || new_disasm.size() != new_image.len() {
-        return Err(fatal("Disassembler and element size mismatch"));
-    }
-
-    let mut ref_delta_source = patch.reference_delta_source();
-    let old_groups = old_disasm.reference_groups();
-    let new_groups = new_disasm.reference_groups();
-
-    if !old_groups.is_empty() {
-        let old_size = u32::try_from(old_image.len()).map_err(|_| fatal("Image too large"))?;
-        let new_size = u32::try_from(new_image.len()).map_err(|_| fatal("Image too large"))?;
-
-        let mut pool_groups: BTreeMap<PoolTag, Vec<ReferenceTypeTraits>> = BTreeMap::new();
-        let mut i = 0;
-        while i < old_groups.len() {
-            pool_groups.entry(old_groups[i].pool_tag).or_default().push(old_groups[i]);
-            i += 1;
-        }
-        let offset_mapper = OffsetMapper::from_source(patch.equivalence_source(), old_size, new_size);
-
-        for (&pool_tag, sub_groups) in pool_groups.iter() {
-            let mut targets = TargetPool::new();
-            let mut g = 0;
-            while g < sub_groups.len() {
-                let refs = old_disasm.try_read_references(sub_groups[g].type_tag, 0, old_size)?;
-                targets.insert_targets_from_references(&refs);
-                g += 1;
-            }
-            targets.filter_and_project(&offset_mapper);
-
-            let mut target_source = patch.extra_target_source(pool_tag);
-            targets.insert_targets_from_source(&mut target_source);
-            if !target_source.done() {
-                return Err(fatal("Found trailing extra_targets"));
-            }
-
-            let mut g = 0;
-            while g < sub_groups.len() {
-                let group = sub_groups[g];
-                g += 1;
-                // The writer group is looked up by type_tag, as in C++.
-                let new_group = new_groups
-                    .get(group.type_tag.value() as usize)
-                    .ok_or(fatal("Missing new reference group"))?;
-                let mut ref_writer = new_disasm.make_writer(new_group.type_tag);
-                let mut equiv_source = patch.equivalence_source();
-                while let Some(eq) = equiv_source.get_next() {
-                    let refs = old_disasm.try_read_references(group.type_tag, eq.src_offset, eq.src_end())?;
-                    let mut r = 0;
-                    while r < refs.len() {
-                        let mut reference = refs[r];
-                        r += 1;
-                        debug_assert!(reference.location >= eq.src_offset);
-                        debug_assert!(reference.location < eq.src_end());
-
-                        let projected = offset_mapper.extended_forward_project(reference.target);
-                        let expected_key = targets.key_for_nearest_offset(projected);
-                        let delta = ref_delta_source
-                            .get_next()
-                            .ok_or(fatal("Error reading reference_delta"))?;
-                        let key = expected_key.wrapping_add(delta as u32);
-                        if !targets.key_is_valid(key) {
-                            return Err(fatal("Invalid reference_delta"));
-                        }
-                        reference.target = targets.offset_for_key(key);
-                        reference.location = reference
-                            .location
-                            .wrapping_sub(eq.src_offset)
-                            .wrapping_add(eq.dst_offset);
-                        ref_writer.put_next(new_image, reference)?;
-                    }
-                }
-            }
-        }
-    }
-    if !ref_delta_source.done() {
-        return Err(fatal("Found trailing ref_delta_source"));
-    }
-    Ok(())
-}
-
-/// Applies one element patch: equivalences + extra data, raw delta, then
-/// reference correction.
-pub fn apply_element(
-    exe_type: ExecutableType,
-    old_image: &[u8],
-    patch_reader: &PatchElementReader<'_>,
-    new_image: &mut [u8],
-) -> Result<(), Error> {
-    apply_equivalence_and_extra_data(old_image, patch_reader, new_image)?;
-    apply_raw_delta(patch_reader, new_image)?;
-    apply_references_correction(exe_type, old_image, patch_reader, new_image)
-}
-
-/// Applies a parsed patch to `old`, returning the new image, with the formally
-/// verified implementation for every patch (see the module docs).
-pub fn apply_buffer(old: &[u8], patch: &EnsemblePatchReader<'_>) -> Result<Vec<u8>, Error> {
-    apply_verified(old, patch.patch_bytes())
-}
-
-/// Runs `zucchini_verified::apply::apply_verified` and maps its status.
+/// Runs `zucchini_verified::apply::apply` and maps its status.
 pub fn apply_verified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
     use zucchini_verified::apply::{apply, Status as VStatus};
     apply(old, patch).map_err(|s| match s {
@@ -227,40 +21,33 @@ pub fn apply_verified(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
     })
 }
 
-/// The unverified port of `Apply` (including the final new-file check). Kept
-/// as the reference for differential tests.
+/// Like [`apply_verified`] but skips the final new-file size/CRC check: the
+/// element application is the verified `apply_element` with the verified
+/// dispatcher, only the last comparison with the header is left out. Used by
+/// the hostile-patch tests to reach the success path of mutated patches (they
+/// recompute `new_crc` from this output). Not part of the public API.
 #[doc(hidden)]
-pub fn apply_buffer_unverified(old: &[u8], patch: &EnsemblePatchReader<'_>) -> Result<Vec<u8>, Error> {
-    let new_image = apply_buffer_unchecked(old, patch)?;
-    if !patch.check_new_file(&new_image) {
-        return Err(Error::new(Status::InvalidNewImage, "Invalid new_image."));
-    }
-    Ok(new_image)
-}
+pub fn apply_without_new_check(old: &[u8], patch: &[u8]) -> Result<Vec<u8>, Error> {
+    use zucchini_verified::apply::append_range;
+    use zucchini_verified::apply::apply_element;
+    use zucchini_verified::crc32::calculate_crc32;
+    use zucchini_verified::dispatch::VerifiedDisassembler;
 
-/// Like `apply_buffer_unverified` but skips the final new-file size/CRC check. For differential testing only.
-#[doc(hidden)]
-pub fn apply_buffer_unchecked(old: &[u8], patch: &EnsemblePatchReader<'_>) -> Result<Vec<u8>, Error> {
-    if !patch.check_old_file(old) {
+    let reader = zucchini_verified::patch::parse_patch(patch)
+        .ok_or(Error::new(Status::PatchReadError, "Invalid patch."))?;
+    let header = reader.header;
+    if old.len() as u64 != u64::from(header.old_size) || calculate_crc32(old) != header.old_crc {
         return Err(Error::new(Status::InvalidOldImage, "Invalid old_image."));
     }
-    let mut new_image = vec![0u8; patch.header().new_size as usize];
-    let mut i = 0;
-    while i < patch.elements().len() {
-        let element = &patch.elements()[i];
-        i += 1;
-        let m = element.element_match();
-        let old_r = m.old_element.region();
-        let new_r = m.new_element.region();
-        let old_end = old_r.offset.checked_add(old_r.size).ok_or(fatal("Old region overflow"))?;
-        let new_end = new_r.offset.checked_add(new_r.size).ok_or(fatal("New region overflow"))?;
-        let old_slice = old.get(old_r.offset..old_end).ok_or(fatal("Old region out of bounds"))?;
-        let new_slice = new_image
-            .get_mut(new_r.offset..new_end)
-            .ok_or(fatal("New region out of bounds"))?;
-        apply_element(m.exe_type(), old_slice, element, new_slice)?;
+    let mut out: Vec<u8> = Vec::new();
+    for er in &reader.elements {
+        let a = er.em.old_offset as usize;
+        let b = a + er.em.old_length as usize;
+        let region = old.get(a..b).ok_or(fatal("Old region out of bounds"))?;
+        let v = apply_element::<VerifiedDisassembler>(region, er).ok_or(fatal("Patch application failed."))?;
+        append_range(&mut out, &v, 0, v.len());
     }
-    Ok(new_image)
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -268,7 +55,7 @@ mod tests {
     use super::*;
     use crate::patch::header::RawDeltaUnit;
     use crate::patch::writer::*;
-    use crate::types::{Element, ElementMatch, Equivalence};
+    use crate::types::{Element, ElementMatch, Equivalence, ExecutableType, PoolTag};
 
     struct Rng(u64);
     impl Rng {
@@ -317,10 +104,9 @@ mod tests {
 
 
     #[test]
-    fn verified_path_matches_unverified_port() {
+    fn apply_status_codes() {
         let (old, new, patch) = build_patch();
         assert_eq!(apply_verified(&old, &patch).unwrap(), new);
-        assert_eq!(crate::apply_unverified(&old, &patch).unwrap(), new);
         let mut bad = patch.clone();
         bad[20] ^= 1; // new_crc
         assert_eq!(apply_verified(&old, &bad).unwrap_err().status, Status::InvalidNewImage);
@@ -329,11 +115,10 @@ mod tests {
         wrong[0] ^= 1;
         assert_eq!(apply_verified(&wrong, &patch).unwrap_err().status, Status::InvalidOldImage);
     }
+
     #[test]
     fn apply_raw_patch() {
         let (old, new, patch) = build_patch();
-        let reader = EnsemblePatchReader::new(&patch).unwrap();
-        assert_eq!(apply_buffer(&old, &reader).unwrap(), new);
         assert_eq!(crate::apply(&old, &patch).unwrap(), new);
     }
 
@@ -341,9 +126,8 @@ mod tests {
     fn wrong_old_image() {
         let (mut old, _, patch) = build_patch();
         old[0] ^= 1;
-        let reader = EnsemblePatchReader::new(&patch).unwrap();
-        assert_eq!(apply_buffer(&old, &reader).unwrap_err().status, Status::InvalidOldImage);
-        assert_eq!(apply_buffer(&old[1..], &reader).unwrap_err().status, Status::InvalidOldImage);
+        assert_eq!(crate::apply(&old, &patch).unwrap_err().status, Status::InvalidOldImage);
+        assert_eq!(crate::apply(&old[1..], &patch).unwrap_err().status, Status::InvalidOldImage);
     }
 
     #[test]
@@ -351,8 +135,7 @@ mod tests {
         let (old, _, mut patch) = build_patch();
         // new_crc is header bytes 20..24.
         patch[20] ^= 0xFF;
-        let reader = EnsemblePatchReader::new(&patch).unwrap();
-        assert_eq!(apply_buffer(&old, &reader).unwrap_err().status, Status::InvalidNewImage);
+        assert_eq!(crate::apply(&old, &patch).unwrap_err().status, Status::InvalidNewImage);
     }
 
     #[test]
@@ -484,9 +267,9 @@ mod tests {
             let mut p = patch.clone();
             let idx = 28 + 22 + (rng.next() % (p.len() as u64 - 50)) as usize;
             p[idx] = rng.next() as u8;
-            if let Ok(r) = EnsemblePatchReader::new(&p) {
+            if zucchini_verified::patch::parse_patch(&p).is_some() {
                 reached += 1;
-                let _ = apply_buffer(&old, &r);
+                let _ = crate::apply(&old, &p);
             }
         }
         assert!(reached > 0);

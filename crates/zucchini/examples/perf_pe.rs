@@ -1,5 +1,5 @@
 //! Timing of in-process gens (`generate_patch_unchecked`) and apply
-//! (`apply`, `apply_unverified`) on the PE testdata pairs. Run:
+//! (`apply`) on the PE testdata pairs. Run:
 //! `cargo run --release -p zucchini --example perf_pe`.
 use std::time::Instant;
 
@@ -21,23 +21,17 @@ fn main() {
             gens.push(t.elapsed().as_secs_f64() * 1e3);
         }
         let mut app = vec![];
-        let mut appu = vec![];
         for _ in 0..15 {
             let t = Instant::now();
             let out = zucchini::apply(&old, &patch).unwrap();
             app.push(t.elapsed().as_secs_f64() * 1e3);
             assert_eq!(out, new);
-            let t = Instant::now();
-            let out = zucchini::apply_unverified(&old, &patch).unwrap();
-            appu.push(t.elapsed().as_secs_f64() * 1e3);
-            assert_eq!(out, new);
         }
         println!(
-            "{a}->{b}: patch {} B, gen {:.1} ms, apply {:.1} ms, apply_unverified {:.1} ms",
+            "{a}->{b}: patch {} B, gen {:.1} ms, apply {:.1} ms",
             patch.len(),
             med(gens),
-            med(app),
-            med(appu)
+            med(app)
         );
     }
 }

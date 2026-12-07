@@ -13,6 +13,27 @@ mod tests {
     use crate::status::Error;
     use crate::types::*;
 
+    /// `PatchHeader` of a header parsed by the verified parser.
+    fn header_of(h: zucchini_verified::patch_spec::SPatchHeader) -> PatchHeader {
+        PatchHeader {
+            magic: h.magic,
+            major_version: h.major_version,
+            minor_version: h.minor_version,
+            old_size: h.old_size,
+            old_crc: h.old_crc,
+            new_size: h.new_size,
+            new_crc: h.new_crc,
+        }
+    }
+
+    /// `ElementMatch` of an element parsed by the verified parser.
+    fn match_of(m: zucchini_verified::patch_spec::SElementMatch) -> ElementMatch {
+        let exe = ExecutableType::from_u32(m.exe_type);
+        ElementMatch {
+            old_element: Element::new(m.old_offset as usize, m.old_length as usize, exe),
+            new_element: Element::new(m.new_offset as usize, m.new_length as usize, exe),
+        }
+    }
     type ByteVector = Vec<u8>;
 
     fn test_serialize(
@@ -501,8 +522,8 @@ mod tests {
             // PatchElementReader
             0, 0, 0, 0, // pool count
         ];
-        let reader = EnsemblePatchReader::new(&data).unwrap();
-        let header = *reader.header();
+        let reader = zucchini_verified::patch::parse_patch(&data).unwrap();
+        let header = header_of(reader.header);
         assert_eq!(MAGIC, header.magic);
         assert_eq!(MAJOR_VERSION, header.major_version);
         assert_eq!(MINOR_VERSION, header.minor_version);
@@ -510,10 +531,10 @@ mod tests {
         assert_eq!(0x3322_1100, header.old_crc);
         assert_eq!(0x01, header.new_size);
         assert_eq!(0x7766_5544, header.new_crc);
-        assert_eq!(1, reader.elements().len());
+        assert_eq!(1, reader.elements.len());
 
         let mut w = EnsemblePatchWriter::from_header(header);
-        let mut pw = PatchElementWriter::new(*reader.elements()[0].element_match());
+        let mut pw = PatchElementWriter::new(match_of(reader.elements[0].em));
         pw.set_equivalence_sink(EquivalenceSink::new());
         pw.set_extra_data_sink(ExtraDataSink::from_parts(vec![0x04]));
         pw.set_raw_delta_sink(RawDeltaSink::new());
@@ -555,13 +576,16 @@ mod tests {
             // PatchElementReader
             0, 0, 0, 0, // pool count
         ];
-        let reader = EnsemblePatchReader::new(&data).unwrap();
+        let reader = zucchini_verified::patch::parse_patch(&data).unwrap();
+        let h = reader.header;
+        let check_old = |f: &[u8]| f.len() == h.old_size as usize && crate::crc32::calculate_crc32(f) == h.old_crc;
+        let check_new = |f: &[u8]| f.len() == h.new_size as usize && crate::crc32::calculate_crc32(f) == h.new_crc;
         let old_file = [0x10u8, 0x32, 0x54, 0x76, 0x98];
         let new_file = [0xBAu8, 0xDC, 0xFE];
-        assert!(reader.check_old_file(&old_file));
-        assert!(reader.check_new_file(&new_file));
-        assert!(!reader.check_old_file(&new_file));
-        assert!(!reader.check_new_file(&old_file));
+        assert!(check_old(&old_file));
+        assert!(check_new(&new_file));
+        assert!(!check_old(&new_file));
+        assert!(!check_new(&old_file));
     }
 
     fn invalid_header_patch(magic: [u8; 4], major: u8) -> ByteVector {
@@ -601,13 +625,13 @@ mod tests {
     #[test]
     fn ensemble_invalid_magic() {
         let data = invalid_header_patch([0x42, 0x42, 0x42, 0x42], 0x02);
-        assert!(EnsemblePatchReader::new(&data).is_err());
+        assert!(zucchini_verified::patch::parse_patch(&data).is_none());
     }
 
     #[test]
     fn ensemble_invalid_version() {
         let data = invalid_header_patch([0x5A, 0x75, 0x63, 0x63], 0x01);
-        assert!(EnsemblePatchReader::new(&data).is_err());
+        assert!(zucchini_verified::patch::parse_patch(&data).is_none());
     }
 
     // --- Additional tests beyond the C++ suite ---
@@ -732,15 +756,17 @@ mod tests {
             w.serialize_into(&mut patch).unwrap();
             assert_eq!(patch.len(), w.serialized_size());
 
-            let r = EnsemblePatchReader::new(&patch).unwrap();
-            assert!(r.check_old_file(&old));
-            assert!(r.check_new_file(&new));
-            assert_eq!(r.elements().len(), elems.len());
-            for (er, (em, eqs, extra, deltas, refs, pools)) in r.elements().iter().zip(&elems) {
-                assert_eq!(er.element_match(), em);
+            let r = zucchini_verified::patch::parse_patch(&patch).unwrap();
+            let h = r.header;
+            assert!(old.len() == h.old_size as usize && crate::crc32::calculate_crc32(&old) == h.old_crc);
+            assert!(new.len() == h.new_size as usize && crate::crc32::calculate_crc32(&new) == h.new_crc);
+            assert_eq!(r.elements.len(), elems.len());
+            for (er, (em, eqs, extra, deltas, refs, pools)) in r.elements.iter().zip(&elems) {
+                assert_eq!(&match_of(er.em), em);
                 let mut s = er.equivalence_source();
                 for e in eqs {
-                    assert_eq!(s.get_next(), Some(*e));
+                    let g = s.get_next().unwrap();
+                    assert_eq!((g.src_offset, g.dst_offset, g.length), (e.src_offset, e.dst_offset, e.length));
                 }
                 assert!(s.get_next().is_none());
                 assert!(s.done());
@@ -749,7 +775,8 @@ mod tests {
                 assert!(s.done());
                 let mut s = er.raw_delta_source();
                 for d in deltas {
-                    assert_eq!(s.get_next(), Some(*d));
+                    let g = s.get_next().unwrap();
+                    assert_eq!((g.copy_offset, g.diff), (d.copy_offset, d.diff));
                 }
                 assert!(s.done());
                 let mut s = er.reference_delta_source();
@@ -758,8 +785,14 @@ mod tests {
                 }
                 assert!(s.done());
                 for tag in 0..4u8 {
-                    let mut s = er.extra_target_source(PoolTag(tag));
-                    if let Some((_, targets)) = pools.iter().find(|(t, _)| *t == tag) {
+                    let expected = pools.iter().find(|(t, _)| *t == tag);
+                    let Some(i) = er.pools.iter().position(|p| p.tag == tag) else {
+                        // An absent pool is only legal when no targets were written.
+                        assert!(expected.is_none_or(|(_, t)| t.is_empty()));
+                        continue;
+                    };
+                    let mut s = er.target_source(i);
+                    if let Some((_, targets)) = expected {
                         for t in targets {
                             assert_eq!(s.get_next(), Some(*t));
                         }
@@ -770,12 +803,12 @@ mod tests {
 
             // Truncated patches must be rejected, never panic.
             for cut in [0, 1, 10, patch.len() / 2, patch.len() - 1] {
-                assert!(EnsemblePatchReader::new(&patch[..cut]).is_err());
+                assert!(zucchini_verified::patch::parse_patch(&patch[..cut]).is_none());
             }
             // Trailing garbage is rejected.
             let mut longer = patch.clone();
             longer.push(0);
-            assert!(EnsemblePatchReader::new(&longer).is_err());
+            assert!(zucchini_verified::patch::parse_patch(&longer).is_none());
         }
     }
 }

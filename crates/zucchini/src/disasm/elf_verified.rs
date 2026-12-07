@@ -1,8 +1,7 @@
 //! `DisassemblerElfX86` / `DisassemblerElfX64` backed by the Verus-verified
 //! implementation `zucchini_verified::elf` (Phase 7a, `docs/PHASE7.md`). A thin
 //! adapter: types are mapped (`ExecutableType`, `TypeTag`, `Error`) and nothing
-//! else. The unverified port in `elf.rs` (`UnverifiedElfX86/X64`) is only a
-//! differential reference. ARM (`ElfAArch32/64`, stage 7c) is verified too (see the end of this file).
+//! else. ARM (`ElfAArch32/64`, stage 7c) is verified too (see the end of this file).
 
 use zucchini_verified::elf::disassembler_elf as vb;
 use zucchini_verified::elf::intel as v;
@@ -121,7 +120,7 @@ pub fn detect_elf(image: &[u8], min_program_size: usize) -> Option<(ExecutableTy
 
 use zucchini_verified::elf::arm as va;
 
-use super::rel32_utils_arm::{MixedReference, ReferenceMixer};
+use super::{MixedReference, ReferenceMixer};
 
 /// The verified `DisassemblerElfArm`: `A64 == false` is ElfAArch32, `true`
 /// ElfAArch64.

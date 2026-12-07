@@ -1,7 +1,19 @@
-//! Port of `disassembler_ztf_unittest.cc` plus extra edge tests.
+//! Port of `disassembler_ztf_unittest.cc` plus extra edge tests, retargeted at
+//! the verified ZTF implementation (adapter `zucchini::disasm::ztf_verified`
+//! and the public items of `zucchini_verified::ztf`).
 
-use super::*;
 use std::collections::BTreeMap;
+
+use zucchini::disasm::ztf_verified::{DisassemblerZtf, NUM_TYPES};
+use zucchini::types::{Reference, TypeTag};
+use zucchini_verified::ztf::type_ztf::{DeltaLineCol, LineCol, ZtfTranslator, MAX_DIM_VALUE};
+
+mod pool {
+    pub const ANGLES: u8 = 0;
+    pub const BRACES: u8 = 1;
+    pub const BRACKETS: u8 = 2;
+    pub const PARENTHESES: u8 = 3;
+}
 
 const NORMAL_TEXT: &str = "ZTxt\nHello World!\nThis is an example of an absolute reference <<1,1>>\nAnd {-01,+05} is an example of a relative ref\ntxTZ\nTRAILING DATA";
 const NORMAL_TEXT_EXTRA_BYTES: usize = "TRAILING DATA".len();
@@ -20,8 +32,8 @@ fn set(refs: &[(u32, u32)]) -> BTreeMap<u32, Reference> {
 }
 
 fn write_references(image: &mut Vec<u8>, expected_size: usize, refs: &RefSets) {
-    assert!(UnverifiedZtf::quick_detect(image));
-    let mut dis = UnverifiedZtf::parse(image).unwrap();
+    assert!(DisassemblerZtf::quick_detect(image));
+    let mut dis = DisassemblerZtf::parse(image).unwrap();
     assert_eq!(expected_size, dis.size());
     image.truncate(dis.size());
     for g in dis.reference_groups() {
@@ -35,8 +47,8 @@ fn write_references(image: &mut Vec<u8>, expected_size: usize, refs: &RefSets) {
 }
 
 fn read_references(image: &[u8], expected_size: usize, refs: &mut RefSets) {
-    assert!(UnverifiedZtf::quick_detect(image));
-    let mut dis = UnverifiedZtf::parse(image).unwrap();
+    assert!(DisassemblerZtf::quick_detect(image));
+    let mut dis = DisassemblerZtf::parse(image).unwrap();
     assert_eq!(expected_size, dis.size());
     for g in dis.reference_groups() {
         let key = (g.pool_tag.0, g.type_tag.0);
@@ -60,7 +72,8 @@ fn test_translation(t: &ZtfTranslator, expected: Option<u32>, lc: LineCol) {
         None => assert!(!t.is_valid(lc)),
         Some(off) => {
             assert!(t.is_valid(lc));
-            assert_eq!(Some(lc), t.offset_to_line_col(off));
+            let back = t.offset_to_line_col(off).unwrap();
+            assert_eq!((lc.line, lc.col), (back.line, back.col));
         }
     }
 }
@@ -124,7 +137,7 @@ fn translate() {
 
 #[test]
 fn reference_groups() {
-    let dis = UnverifiedZtf::default();
+    let dis = DisassemblerZtf::parse(b"ZTxt\ntxTZ\n").unwrap();
     let groups = dis.reference_groups();
     assert_eq!(groups.len(), NUM_TYPES);
     for (i, g) in groups.iter().enumerate() {
@@ -138,16 +151,16 @@ fn reference_groups() {
 #[test]
 fn bad_magic() {
     let t = b"foobarbaz bazbarfoo";
-    assert!(!UnverifiedZtf::quick_detect(t));
-    assert!(UnverifiedZtf::parse(t).is_none());
+    assert!(!DisassemblerZtf::quick_detect(t));
+    assert!(DisassemblerZtf::parse(t).is_none());
     let t = b"ZTxtfoobarbaz bazbarfootxTZ";
-    assert!(UnverifiedZtf::quick_detect(t));
-    assert!(UnverifiedZtf::parse(t).is_none());
+    assert!(DisassemblerZtf::quick_detect(t));
+    assert!(DisassemblerZtf::parse(t).is_none());
     let t = b"ZTxtxTZ\n";
-    assert!(!UnverifiedZtf::quick_detect(t));
-    assert!(UnverifiedZtf::parse(t).is_none());
+    assert!(!DisassemblerZtf::quick_detect(t));
+    assert!(DisassemblerZtf::parse(t).is_none());
     // Header and footer overlap by one byte; the footer search starts at 0.
-    let d = UnverifiedZtf::parse(b"ZTxtxTZ\nX").unwrap();
+    let d = DisassemblerZtf::parse(b"ZTxtxTZ\nX").unwrap();
     assert_eq!(d.size(), 8);
 }
 
@@ -157,15 +170,15 @@ fn size_bound() {
         let mut t = b"ZTxt".to_vec();
         t.extend(std::iter::repeat_n(b'\n', n));
         t.extend_from_slice(b"txTZ\n");
-        assert!(UnverifiedZtf::quick_detect(&t));
-        assert_eq!(UnverifiedZtf::parse(&t).is_some(), ok);
+        assert!(DisassemblerZtf::quick_detect(&t));
+        assert_eq!(DisassemblerZtf::parse(&t).is_some(), ok);
     }
     // A line of 1000 bytes (including its newline) is too long, 999 is fine.
     for (n, ok) in [(999 - 4 - 5, true), (1000 - 4 - 5, false)] {
         let mut t = b"ZTxt".to_vec();
         t.extend(std::iter::repeat_n(b'a', n));
         t.extend_from_slice(b"txTZ\n");
-        assert_eq!(UnverifiedZtf::parse(&t).is_some(), ok, "{n}");
+        assert_eq!(DisassemblerZtf::parse(&t).is_some(), ok, "{n}");
     }
 }
 
@@ -225,7 +238,7 @@ fn write_out_of_bounds_refs() {
 #[test]
 fn writer_edge_cases() {
     let mut text = b"ZTxt<1,1>\n<2,2>\ntxTZ\n".to_vec();
-    let mut d = UnverifiedZtf::parse(&text).unwrap();
+    let mut d = DisassemblerZtf::parse(&text).unwrap();
     // Writing a 3-digit abs reference over a newline is skipped.
     let before = text.clone();
     let mut w = d.make_writer(TypeTag(2));
@@ -243,7 +256,7 @@ fn writer_edge_cases() {
 #[test]
 fn rel_digits_and_signs() {
     let t = b"ZTxt\n(+0,+3)abc(+0,-2)(-0,+1)(+00,+02)\ntxTZ\n";
-    let mut d = UnverifiedZtf::parse(t).unwrap();
+    let mut d = DisassemblerZtf::parse(t).unwrap();
     let n = d.size() as u32;
     let g = d.reference_groups();
     let rel1 = d.read_references(g[18 + 3].type_tag, 0, n);
