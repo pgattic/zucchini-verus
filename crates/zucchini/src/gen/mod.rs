@@ -393,6 +393,13 @@ pub fn generate_executable_element(
         return Err(fatal("Failed to create Disassembler."));
     };
     debug_assert_eq!(old_disasm.exe_type(), new_disasm.exe_type());
+    // Deliberate deviation from C++ (see docs/PORTING.md): apply rejects an element whose
+    // disassembler size differs from the element size (`ApplyReferencesCorrection`,
+    // zucchini_apply.cc), but C++ generation never checks. With `-impose`, the region can be
+    // larger than what the disassembler parses. Fail the element so it becomes a raw gap.
+    if old_disasm.size() != old_image.len() || new_disasm.size() != new_image.len() {
+        return Err(fatal("Disassembler and element size mismatch."));
+    }
 
     let mut old_image_index = ImageIndex::new(old_image);
     let mut new_image_index = ImageIndex::new(new_image);

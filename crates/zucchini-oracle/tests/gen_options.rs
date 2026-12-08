@@ -55,7 +55,11 @@ fn check(name: &str, old: &[u8], new: &[u8], opts: &GenerateOptions) -> bool {
                 // parses differently from generation time). Nothing to compare for apply;
                 // certification must repair it with a patch that applies.
                 eprintln!("{name}: C++ cannot apply its own patch (status {rc}); checking certified fallback");
-                assert!(r == c, "{name}: patches differ and C++ cannot apply its own");
+                // Upstream bug we deliberately do not reproduce (docs/PORTING.md): our generator
+                // fails such elements, so our patch must apply under both appliers.
+                let out = cpp_apply(old, r).unwrap_or_else(|rc| panic!("{name}: C++ apply of Rust patch failed {rc}"));
+                assert!(out == new, "{name}: C++ apply of Rust patch differs from new");
+                assert!(zucchini::apply(old, r).unwrap() == new, "{name}: Rust apply of Rust patch wrong");
                 let certified = generate_patch_with(old, new, opts).unwrap();
                 assert!(zucchini::apply(old, &certified).unwrap() == new, "{name}: certified patch wrong");
                 assert!(cpp_apply(old, &certified).unwrap() == new, "{name}: C++ apply of certified patch wrong");
@@ -338,4 +342,32 @@ fn start_scan_at_elf() {
         res.push(("elf composite imposed".into(), check("elf composite imposed", &old, &new, &imposed(&spec))));
     }
     report("start_scan_at ELF", res);
+}
+
+/// PE + padding + PE imposed as one element: the detector parses only the first PE, so the
+/// disassembler size differs from the imposed size. C++ generates a patch that its own apply
+/// rejects (upstream bug); the Rust generator fails the element instead and emits a raw gap.
+#[test]
+fn imposed_size_mismatch_composite() {
+    let (s1, s2) = (testdata("setup1.exe"), testdata("setup2.exe"));
+    let (c1, c2) = (testdata("chrome64_1.exe"), testdata("chrome64_2.exe"));
+    let pad = Rng::new(0x5EED).bytes(5000);
+    let old = [s1.as_slice(), &pad, &c1].concat();
+    let new = [s2.as_slice(), &pad, &c2].concat();
+    let opts = imposed(&format!("0+{}=0+{}", old.len(), new.len()));
+
+    let ours = generate_patch_with_uncertified(&old, &new, &opts).unwrap();
+    let certified = generate_patch_with(&old, &new, &opts).unwrap();
+    assert!(certified == ours, "certification replaced the candidate");
+    assert!(zucchini::apply(&old, &ours).unwrap() == new);
+    assert!(cpp_apply(&old, &ours).unwrap() == new, "C++ apply rejects our patch");
+
+    let cpp = cpp_generate_with(&old, &new, false, opts.imposed_matches.as_deref(), 0).unwrap();
+    let rc = cpp_apply(&old, &cpp).expect_err("C++ apply of C++ patch should fail (upstream bug)");
+    let literal = zucchini::generate_total(&old, &new, || Err(zucchini::Error::new(zucchini::Status::Fatal, "x")), None::<fn() -> Result<Vec<u8>, zucchini::Error>>).unwrap();
+    eprintln!(
+        "size mismatch: new {} bytes, ours {}, cpp {} (apply status {rc}), literal {}",
+        new.len(), ours.len(), cpp.len(), literal.len()
+    );
+    assert!(ours.len() * 2 < new.len());
 }

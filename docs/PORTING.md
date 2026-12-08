@@ -150,3 +150,28 @@ CLI crate `crates/zucchini-cli` (binary `zucchini`) mirrors `main_utils.cc`:
   produce one NoOp element covering both whole files. `generate_buffer` is now the full
   default pipeline (element detection + ensemble matcher); `generate_buffer_raw` is the raw one.
 - EncodedView cardinality for a raw image is 257 (`0 * TypeCount + 257`).
+
+## Deliberate deviation: imposed element size mismatch
+This is the only case where our generator output differs from C++. With `-impose`,
+`ImposedMatchParser` (`imposed_ensemble_matcher.cc`, ~91-105) takes only the executable type from
+detection and keeps the user-imposed region size, so e.g. PE + padding + PE imposed as one element
+is parsed by the disassembler as just the first PE. `GenerateExecutableElement` (`zucchini_gen.cc`,
+~262) never checks that the disassembler size equals the element size, but apply does
+(`ApplyReferencesCorrection`, `zucchini_apply.cc`, ~107: `disasm->size() != image.size()` is
+Fatal), so C++ emits a patch its own apply rejects. `generate_executable_element` now returns an
+error when either disassembler's size differs from its element size; the element then becomes a raw
+gap like any other failed element. Test: `crates/zucchini/tests/impose_size_mismatch.rs` and
+`imposed_size_mismatch_composite` in `crates/zucchini-oracle/tests/gen_options.rs`.
+
+## Upstream changes after the pin
+Checked on 2026-12-07 against Chromium main at `e61791a7` (the 33 commits touching `components/zucchini`
+after the pin, from `26ec7d02` to `e61791a7`; diffs read, plus targeted runs against the pinned C++).
+None changes observable behaviour on 64-bit builds in a way that needs a change here:
+
+| Commit | Change | Effect on this port |
+| --- | --- | --- |
+| `dbef94e7` (11-24) | `CodeItemParser`: `std::abs(INT32_MIN)` UB, `insns_size` overflow | None. Old and new C++ both reject these images on 64-bit; `dex/instr.rs` `parse_code_item` defines the `INT32_MIN` case explicitly (as old C++ in practice) and rejects. Six synthetic DEX images (INT32_MIN handler size, `insns_size` 0x80000001 / 0xFFFFFFFF) give the same accept/reject as upstream's new `CodeItemParserInvalidInputsRejected` and the same patch bytes as pinned C++. |
+| `a5e4ef79` (12-01) | AArch64 `PostProcessRel32` bound, `MakeMixRel32` member pointer | None. Both bugs were behaviour-neutral in C++; `elf/arm.rs` uses per-kind address types. |
+| `9e70bb01` (12-02) | Lazy ELF section/reference parsing | None on output (byte-identical upstream). We parse eagerly; making it lazy would only be a speedup and would touch the ELF proofs. |
+| `c50238c6` (11-27) | `Zucchini-info` command; reject compiled-out types' versions in element match (de)serialisation | None on patches (all formats are compiled in; version mismatches already rejected at parse). `-info` CLI not ported. |
+| others | Spanification, refactors, includes, build, tests, Python | None (edge cases of `GetArray` returning `base::span` and the win32 data-directory change checked: inputs that differ are rejected later either way). |

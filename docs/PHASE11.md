@@ -45,7 +45,7 @@ verified function makes the authoritative decision. `generate_patch_with_uncerti
 `generate_raw_patch_uncertified` and `generate_patch_unchecked` are unchanged.
 
 CLI note: `-gen` now exits 0 on certifiable inputs where the generator would have failed with a fatal
-error. This deliberately diverges from C++. Tests: `crates/zucchini/tests/total_generation.rs`.
+error. This deliberately diverges from C++. (The imposed-size-mismatch case, where C++ generation emits a patch its own apply rejects and the wrapper used to substitute the literal patch, is now fixed in the generator itself; see docs/PORTING.md.) Tests: `crates/zucchini/tests/total_generation.rs`.
 
 ## Not proven
 
