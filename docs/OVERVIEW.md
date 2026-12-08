@@ -54,7 +54,7 @@ The Chromium unit tests for the ported modules are ported as Rust tests.
   takes only the type from detection. `GenerateExecutableElement` (`zucchini_gen.cc`) does not check that
   `disasm->size()` equals the element size, but `ApplyReferencesCorrection` (`zucchini_apply.cc`) does. Imposing
   e.g. `setup1.exe + padding + chrome64_1.exe` as one element makes C++ `-gen` succeed with a patch that its own
-  `-apply` rejects (status 10). Still present on main (`e61791a7`). Our generator applies the same size check and
+  `-apply` rejects (status 10). Still present on main (`e61791a7`); reported as [crbug.com/594466361](https://issues.chromium.org/issues/594466361). Our generator applies the same size check and
   falls back to a raw diff for that element (202 KB patch in that example, applies in C++ and Rust). See
   [`PORTING.md`](PORTING.md#deliberate-deviation-imposed-element-size-mismatch).
 - **Undefined behaviour forced into the open.** Verus requires every arithmetic edge case to be handled

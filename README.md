@@ -7,6 +7,9 @@ This is an independent reimplementation. It is not affiliated with, endorsed by 
 the Chromium project. "Chromium" and "Zucchini" refer to the original C++ implementation, used here as the
 reference for behaviour and patch format compatibility.
 
+For a one-page summary of what is proven, how it is tested against C++ and what we found, see
+[`docs/OVERVIEW.md`](docs/OVERVIEW.md).
+
 ## Status
 
 Feature-complete with C++ Zucchini (patch format 2.0):

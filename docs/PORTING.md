@@ -152,13 +152,18 @@ CLI crate `crates/zucchini-cli` (binary `zucchini`) mirrors `main_utils.cc`:
 - EncodedView cardinality for a raw image is 257 (`0 * TypeCount + 257`).
 
 ## Deliberate deviation: imposed element size mismatch
-This is the only case where our generator output differs from C++. With `-impose`,
-`ImposedMatchParser` (`imposed_ensemble_matcher.cc`, ~91-105) takes only the executable type from
-detection and keeps the user-imposed region size, so e.g. PE + padding + PE imposed as one element
-is parsed by the disassembler as just the first PE. `GenerateExecutableElement` (`zucchini_gen.cc`,
-~262) never checks that the disassembler size equals the element size, but apply does
-(`ApplyReferencesCorrection`, `zucchini_apply.cc`, ~107: `disasm->size() != image.size()` is
-Fatal), so C++ emits a patch its own apply rejects. `generate_executable_element` now returns an
+This is the only case where our generator output differs from C++. Line numbers below are at
+Chromium main `e61791a7` (identical in these three files to today's main); the pinned tree differs only
+where noted. With `-impose`, `ImposedMatchParser::Parse` (`imposed_ensemble_matcher.cc:27`) runs the
+detector on each imposed sub-image (lines 95-96; 92-93 in the pinned tree) but copies only `exe_type` from
+the result (lines 107-108; 104-105 pinned) and keeps the user-imposed region size, so e.g. PE + padding +
+PE, or even a PE with one trailing byte, imposed as one element is parsed by the disassembler as just the
+first PE. `GenerateExecutableElement` (`zucchini_gen.cc:263`, disassemblers created at 268-271, same in the
+pinned tree) never checks that the disassembler size equals the element size, but apply does
+(`ApplyReferencesCorrection`, `zucchini_apply.cc:97`, check at 108-111; 107-110 pinned:
+`disasm->size() != image.size()` is Fatal), so C++ emits a patch its own apply rejects. Reported upstream as [crbug.com/594466361](https://issues.chromium.org/issues/594466361).
+`GenerateBufferCommon` (`zucchini_gen.cc:331`) already falls back to raw patching when an element
+fails (376-383), which is what our check relies on. `generate_executable_element` now returns an
 error when either disassembler's size differs from its element size; the element then becomes a raw
 gap like any other failed element. Test: `crates/zucchini/tests/impose_size_mismatch.rs` and
 `imposed_size_mismatch_composite` in `crates/zucchini-oracle/tests/gen_options.rs`.
