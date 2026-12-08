@@ -241,21 +241,6 @@ pub fn visit_equivalence_seed(
     )
 }
 
-/// A `Text` view of the suffix of `inner` starting at `start`.
-struct SuffixOf<'a, T: Text + ?Sized> {
-    inner: &'a T,
-    start: usize,
-}
-
-impl<T: Text + ?Sized> Text for SuffixOf<'_, T> {
-    fn len(&self) -> usize {
-        self.inner.len() - self.start
-    }
-    fn at(&self, i: usize) -> u32 {
-        self.inner.at(self.start + i)
-    }
-}
-
 /// Equivalences from old to new, sorted by destination, non-overlapping in
 /// new (once built).
 #[derive(Debug, Default, Clone)]
@@ -323,8 +308,8 @@ impl EquivalenceMap {
                 dst_offset += 1;
                 continue;
             }
-            let key = SuffixOf { inner: new_view, start: dst_offset as usize };
-            let match_pos = suffix_lower_bound(old_sa, old_view, &key);
+            let key = &new_view.projections()[dst_offset as usize..];
+            let match_pos = suffix_lower_bound(old_sa, old_view.projections(), key);
 
             let mut next_dst_offset = dst_offset + 1;
             let mut best_similarity = min_similarity;

@@ -144,6 +144,7 @@ fn read_generate_options(switches: &[(String, Option<String>)]) -> zucchini::Gen
         imposed_matches: Some(switch_value(switches, "impose").unwrap_or("").to_string()),
         start_scan_at: switch_value(switches, "start-scan-at").map(parse_stream_u32),
         formats: read_formats(switches),
+        threads: switch_value(switches, "threads").and_then(|v| v.parse::<usize>().ok()).and_then(std::num::NonZeroUsize::new),
     }
 }
 

@@ -15,6 +15,8 @@ pub mod suffix_array;
 pub mod targets_affinity;
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::disasm::ReferenceMixer;
 
@@ -230,7 +232,7 @@ pub fn create_equivalence_map(
         // Build the equivalence map, where references in "old" and "new" that
         // share semantics (their targets were associated earlier) are
         // considered equivalent.
-        let old_sa = make_suffix_array(&old_view, old_view.cardinality() as u32);
+        let old_sa = make_suffix_array(old_view.projections(), old_view.cardinality() as u32);
         equivalence_map.build(
             &old_sa,
             &old_view,
@@ -365,7 +367,7 @@ pub fn generate_buffer_raw(old: &[u8], new: &[u8]) -> Result<EnsemblePatchWriter
 
     let old_image_index = ImageIndex::new(old);
     let old_view = EncodedView::new(&old_image_index);
-    let old_sa = make_suffix_array(&old_view, old_view.cardinality() as u32);
+    let old_sa = make_suffix_array(old_view.projections(), old_view.cardinality() as u32);
 
     let mut patch_element = PatchElementWriter::new(ElementMatch {
         old_element: Element::new(0, old.len(), ExecutableType::NoOp),
@@ -470,13 +472,67 @@ fn check_sizes(old: &[u8], new: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Runs `f(0..n)` and returns the results in index order. With more than one thread, jobs are
+/// handed out through a shared atomic counter (largest `weight` first, for load balance) to
+/// scoped workers; with one thread (or one job) everything runs inline, in order. A worker panic
+/// is re-raised on the calling thread once the scope has joined all workers.
+fn run_jobs<T, F>(n: usize, threads: Option<NonZeroUsize>, weight: impl Fn(usize) -> usize, f: F) -> Vec<T>
+where
+    T: Send,
+    F: Fn(usize) -> T + Sync,
+{
+    let wanted = threads
+        .map(NonZeroUsize::get)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, NonZeroUsize::get));
+    let workers = wanted.min(n);
+    if workers <= 1 {
+        return (0..n).map(f).collect();
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(weight(i)));
+    let next = AtomicUsize::new(0);
+    let mut slots: Vec<Option<T>> = (0..n).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(&i) = order.get(k) else { break };
+                        done.push((i, f(i)));
+                    }
+                    done
+                })
+            })
+            .collect();
+        for h in handles {
+            match h.join() {
+                Ok(done) => {
+                    for (i, t) in done {
+                        slots[i] = Some(t);
+                    }
+                }
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+    });
+    slots.into_iter().map(|t| t.expect("every job ran")).collect()
+}
+
 /// `GenerateBufferCommon`: patches element matches found by `matcher` as
 /// executables, and everything else (gaps, and elements whose generation
 /// failed) as raw data against the entire old image.
+///
+/// Elements, and then raw gaps, are independent, so they are generated on up to `threads`
+/// scoped threads (`None`: `available_parallelism`; `Some(1)`: no threads). Results are
+/// assembled in the original order, so the patch and the reported error (the first one in
+/// sequential order) do not depend on `threads`.
 pub fn generate_buffer_common<M: EnsembleMatcher>(
     old_image: &[u8],
     new_image: &[u8],
     mut matcher: M,
+    threads: Option<NonZeroUsize>,
 ) -> Result<EnsemblePatchWriter, Error> {
     check_sizes(old_image, new_image)?;
     if !matcher.run_match(old_image, new_image) {
@@ -495,66 +551,108 @@ pub fn generate_buffer_common<M: EnsembleMatcher>(
     let mut covered_new_regions: Vec<BufferRegion> = Vec::new();
     let mut covered_new_bytes: usize = 0;
 
-    // Process elements first, since non-fatal failures may turn some into gaps.
+    // Validate the matches in order, up to and including the first invalid one (generation of
+    // the earlier ones still happens: whether they succeed decides if "Duplicate match" is
+    // reported before a later validation error).
+    type Prep<'i> = Result<(&'i [u8], &'i [u8], Offset), Error>;
+    let mut preps: Vec<Prep<'_>> = Vec::new();
     for m in matches {
         let new_region = m.new_element.region();
         let old_region = m.old_element.region();
-        let (Some(old_sub), Some(new_sub)) = (
-            old_image.get(old_region.lo()..old_region.hi()),
-            new_image.get(new_region.lo()..new_region.hi()),
-        ) else {
-            return Err(fatal("Match outside of the images."));
-        };
-        let Ok(key) = Offset::try_from(new_region.lo()) else {
-            return Err(fatal("Offset too large."));
-        };
+        let prep: Prep<'_> = (|| {
+            let (Some(old_sub), Some(new_sub)) = (
+                old_image.get(old_region.lo()..old_region.hi()),
+                new_image.get(new_region.lo()..new_region.hi()),
+            ) else {
+                return Err(fatal("Match outside of the images."));
+            };
+            let Ok(key) = Offset::try_from(new_region.lo()) else {
+                return Err(fatal("Offset too large."));
+            };
+            Ok((old_sub, new_sub, key))
+        })();
+        let bad = prep.is_err();
+        preps.push(prep);
+        if bad {
+            break;
+        }
+    }
+
+    // Process elements first, since non-fatal failures may turn some into gaps.
+    let element_results = run_jobs(
+        preps.len(),
+        threads,
+        |i| preps[i].as_ref().map_or(0, |p| p.0.len() + p.1.len()),
+        |i| {
+            let &(old_sub, new_sub, _) = preps[i].as_ref().ok()?;
+            let m = &matches[i];
+            let mut patch_element = PatchElementWriter::new(*m);
+            generate_executable_element(m.exe_type(), old_sub, new_sub, &mut patch_element)
+                .is_ok()
+                .then_some(patch_element)
+        },
+    );
+    for ((m, prep), result) in matches.iter().zip(preps).zip(element_results) {
+        let key = prep?.2;
         if patch_element_map.contains_key(&key) {
             return Err(fatal("Duplicate match."));
         }
-        let mut patch_element = PatchElementWriter::new(*m);
-        if generate_executable_element(m.exe_type(), old_sub, new_sub, &mut patch_element).is_ok() {
+        // `None`: generation failed, fall back to raw patching.
+        if let Some(patch_element) = result {
             patch_element_map.insert(key, patch_element);
-            covered_new_regions.push(new_region);
-            covered_new_bytes += new_region.size;
+            covered_new_regions.push(m.new_element.region());
+            covered_new_bytes += m.new_element.region().size;
         }
-        // Otherwise fall back to raw patching.
     }
 
     if covered_new_bytes < new_image.len() {
         // "Gaps" are patched against the entire old image, sharing one suffix
-        // array.
+        // array (read-only; the only state the gap jobs share).
         let entire_old_element = Element::new(0, old_image.len(), ExecutableType::NoOp);
         let old_image_index = ImageIndex::new(old_image);
         let old_view_raw = EncodedView::new(&old_image_index);
-        let old_sa_raw = make_suffix_array(&old_view_raw, 256);
+        let old_sa_raw = make_suffix_array(old_view_raw.projections(), 256);
 
         let mut gap_lo: usize = 0;
         // Sentinel pointing at the end of the "new" file.
         covered_new_regions.push(BufferRegion { offset: new_image.len(), size: 0 });
 
+        let mut gaps: Vec<(usize, usize)> = Vec::new();
+        let mut overlapping = false;
         for covered in &covered_new_regions {
             let gap_hi = covered.lo();
             if gap_hi < gap_lo {
-                return Err(fatal("Overlapping matches."));
+                overlapping = true;
+                break;
             }
-            let gap_size = gap_hi - gap_lo;
-            if gap_size > 0 {
-                let gap_match = ElementMatch {
-                    old_element: entire_old_element,
-                    new_element: Element::new(gap_lo, gap_size, ExecutableType::NoOp),
-                };
-                let mut patch_element = PatchElementWriter::new(gap_match);
-                generate_raw_element(
-                    &old_sa_raw,
-                    old_image,
-                    &new_image[gap_lo..gap_hi],
-                    &mut patch_element,
-                )?;
-                if patch_element_map.insert(gap_lo as Offset, patch_element).is_some() {
-                    return Err(fatal("Gap collides with an element."));
-                }
+            if gap_hi > gap_lo {
+                gaps.push((gap_lo, gap_hi));
             }
             gap_lo = covered.hi();
+        }
+
+        let gap_results = run_jobs(
+            gaps.len(),
+            threads,
+            |i| gaps[i].1 - gaps[i].0,
+            |i| {
+                let (lo, hi) = gaps[i];
+                let gap_match = ElementMatch {
+                    old_element: entire_old_element,
+                    new_element: Element::new(lo, hi - lo, ExecutableType::NoOp),
+                };
+                let mut patch_element = PatchElementWriter::new(gap_match);
+                generate_raw_element(&old_sa_raw, old_image, &new_image[lo..hi], &mut patch_element)
+                    .map(|()| patch_element)
+            },
+        );
+        for (&(lo, _), result) in gaps.iter().zip(gap_results) {
+            if patch_element_map.insert(lo as Offset, result?).is_some() {
+                return Err(fatal("Gap collides with an element."));
+            }
+        }
+        if overlapping {
+            return Err(fatal("Overlapping matches."));
         }
     }
 
@@ -581,7 +679,7 @@ pub fn generate_buffer_with(
     imposed_matches: &str,
     start_scan_at: Offset,
 ) -> Result<EnsemblePatchWriter, Error> {
-    generate_buffer_with_formats(old, new, is_raw, imposed_matches, start_scan_at, Formats::default())
+    generate_buffer_with_formats(old, new, is_raw, imposed_matches, start_scan_at, Formats::default(), None)
 }
 
 /// [`generate_buffer_with`] with explicit element-detection [`Formats`] (Rust-specific).
@@ -592,6 +690,7 @@ pub fn generate_buffer_with_formats(
     imposed_matches: &str,
     start_scan_at: Offset,
     formats: Formats,
+    threads: Option<NonZeroUsize>,
 ) -> Result<EnsemblePatchWriter, Error> {
     let detect = move |image: &[u8]| detect_element_from_disassembler_with(image, formats);
     if !imposed_matches.is_empty() {
@@ -599,12 +698,13 @@ pub fn generate_buffer_with_formats(
             old,
             new,
             ImposedEnsembleMatcher::new(imposed_matches, detect),
+            threads,
         );
     }
     if is_raw {
         return generate_buffer_raw(old, new);
     }
-    generate_buffer_common(old, new, HeuristicEnsembleMatcher::new(start_scan_at, detect))
+    generate_buffer_common(old, new, HeuristicEnsembleMatcher::new(start_scan_at, detect), threads)
 }
 
 /// `GenerateBufferImposed`.

@@ -71,7 +71,7 @@ CI (`.github/workflows/ci.yml`) runs the trusted-base check, the Verus proofs, c
 
 ## CLI
 
-    zucchini -gen <old_file> <new_file> <patch_file> [-raw] [-keep] [-start-scan-at=#] [-impose=#+#=#+#,#+#=#+#,...]  [-dex] [-ztf] [-all-formats]
+    zucchini -gen <old_file> <new_file> <patch_file> [-raw] [-keep] [-start-scan-at=#] [-impose=#+#=#+#,#+#=#+#,...]  [-dex] [-ztf] [-all-formats] [-threads=#]
     zucchini -apply <old_file> <patch_file> <new_file> [-keep]
     zucchini -verify <patch_file>
     zucchini -read <exe> [-dump] [-dex] [-ztf] [-all-formats]
@@ -92,6 +92,10 @@ text matches the C++ tools. `CRC32:` is printed with uppercase hex digits.
 `ENABLE_ZTF`): they enable detection of DEX / ZTF elements in `-gen`, `-read`, `-detect` and `-match`. The default
 (PE + ELF only) is what the stock build does. `-apply` needs no switch: the verified applier handles every
 format. Library: `zucchini::Formats { dex, ztf }`, `GenerateOptions::formats`.
+
+`-threads=<n>` (Rust-specific, `-gen` only) bounds the worker threads that generate independent elements and raw gaps in
+parallel (default: all cores; `-threads=1` spawns none). The patch bytes do not depend on it. Library:
+`GenerateOptions::threads`.
 
 `-keep` behaves as in C++ for `-gen` and `-apply`: the output file is created (truncated) before the inputs are read
 and removed again if the command fails after the output was mapped, unless `-keep` is given (then a failed `-apply`

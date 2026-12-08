@@ -1,6 +1,7 @@
 //! Tests for the raw generation path.
 
 use super::*;
+use std::num::NonZeroUsize;
 
 pub(crate) struct Rng(pub u64);
 impl Rng {
@@ -366,4 +367,36 @@ mod gen_unittest {
             vec![-2, 2]
         );
     }
+}
+
+#[test]
+fn run_jobs_returns_results_in_index_order() {
+    for t in [1, 2, 3, 8] {
+        let r = run_jobs(20, NonZeroUsize::new(t), |i| i % 5, |i| i * i);
+        assert_eq!(r, (0..20).map(|i| i * i).collect::<Vec<_>>());
+    }
+    assert!(run_jobs(0, NonZeroUsize::new(4), |_| 0, |i| i).is_empty());
+}
+
+/// A worker panic surfaces on the calling thread (and so in `generate_total`'s `catch_unwind`).
+#[test]
+fn run_jobs_worker_panic_reaches_caller() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let r = std::panic::catch_unwind(|| {
+        run_jobs(8, NonZeroUsize::new(4), |_| 0, |i| if i == 5 { panic!("worker") } else { i })
+    });
+    let patch = crate::generate_total(
+        b"old data to patch",
+        b"new data to patch!!",
+        || {
+            run_jobs(4, NonZeroUsize::new(4), |_| 0, |i| if i == 2 { panic!("worker") } else { i });
+            unreachable!()
+        },
+        None::<fn() -> Result<Vec<u8>, Error>>,
+    );
+    std::panic::set_hook(prev);
+    assert!(r.is_err());
+    // Falls back to the proven literal patch.
+    assert_eq!(crate::apply(b"old data to patch", &patch.unwrap()).unwrap(), b"new data to patch!!");
 }

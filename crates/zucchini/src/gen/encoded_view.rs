@@ -4,6 +4,7 @@
 
 use super::image_index::ImageIndex;
 use super::suffix_array::Text;
+use std::sync::OnceLock;
 use crate::types::{NO_TYPE_TAG, Offset, PoolTag};
 
 /// Projection shared by all trailing bytes of a reference.
@@ -22,6 +23,8 @@ struct PoolInfo {
 pub struct EncodedView<'a> {
     image_index: &'a ImageIndex<'a>,
     pool_infos: Vec<PoolInfo>,
+    /// Lazily materialized projections (as `u32`, what [`Text::at`] returns); reset by `set_labels`.
+    cache: OnceLock<Vec<u32>>,
 }
 
 impl<'a> EncodedView<'a> {
@@ -29,6 +32,7 @@ impl<'a> EncodedView<'a> {
         EncodedView {
             image_index,
             pool_infos: vec![PoolInfo::default(); image_index.pool_count()],
+            cache: OnceLock::new(),
         }
     }
 
@@ -65,6 +69,37 @@ impl<'a> EncodedView<'a> {
             + BASE_REFERENCE_PROJECTION
     }
 
+    /// `projection(i) as u32` for every location, computed per reference instead of per byte
+    /// (same values: only the first byte of a reference of the byte's own type is a label).
+    fn materialize(&self) -> Vec<u32> {
+        let idx = self.image_index;
+        let n = idx.size();
+        let mut out: Vec<u32> = (0..n as Offset)
+            .map(|i| if idx.lookup_type(i) == NO_TYPE_TAG { idx.get_raw_value(i) as u32 } else { REFERENCE_PADDING_PROJECTION as u32 })
+            .collect();
+        let type_count = idx.type_count();
+        for (&ty, ref_set) in idx.reference_sets() {
+            let pool_tag = ref_set.pool_tag();
+            let (Some(pool), Some(info)) = (idx.pool(pool_tag), self.pool_infos.get(pool_tag.value() as usize)) else {
+                continue;
+            };
+            for r in ref_set.iter() {
+                let loc = r.location as usize;
+                if loc >= n || idx.lookup_type(r.location) != ty {
+                    continue;
+                }
+                let label = info.labels.get(pool.key_for_offset(r.target) as usize).copied().unwrap_or(0);
+                out[loc] = ((label as usize) * type_count + ty.value() as usize + BASE_REFERENCE_PROJECTION) as u32;
+            }
+        }
+        out
+    }
+
+    /// All projections as a slice (what [`Text::at`] returns); built on first use.
+    pub fn projections(&self) -> &[u32] {
+        self.cache.get_or_init(|| self.materialize())
+    }
+
     pub fn is_token(&self, location: Offset) -> bool {
         self.image_index.is_token(location)
     }
@@ -86,6 +121,7 @@ impl<'a> EncodedView<'a> {
             self.pool_infos.resize(idx + 1, PoolInfo::default());
         }
         self.pool_infos[idx] = PoolInfo { labels, bound };
+        self.cache = OnceLock::new();
     }
 
     pub fn image_index(&self) -> &'a ImageIndex<'a> {
@@ -102,7 +138,7 @@ impl Text for EncodedView<'_> {
         self.image_index.size()
     }
     fn at(&self, i: usize) -> u32 {
-        self.projection(i as Offset) as u32
+        self.cache.get_or_init(|| self.materialize())[i]
     }
 }
 
@@ -199,5 +235,100 @@ mod reference_tests {
         ];
         assert_eq!(view.cardinality(), BASE + 3 * 3);
         check(&expected, &view);
+    }
+}
+
+/// The materialized projection cache (`projections`) must equal the per-byte `projection` on
+/// real executables with references, before and after labels are set.
+#[cfg(test)]
+mod cache_tests {
+    use super::super::targets_affinity::TargetsAffinity;
+    use super::super::{create_equivalence_map, MIN_LABEL_AFFINITY};
+    use super::*;
+    use crate::element_detection::make_disassembler_without_fallback;
+
+    fn assert_cache_matches(view: &EncodedView<'_>, what: &str) {
+        let cache = view.projections();
+        assert_eq!(cache.len(), view.size() as usize);
+        for (i, &c) in cache.iter().enumerate() {
+            assert_eq!(c, view.projection(i as Offset) as u32, "{what}: projection mismatch at {i}");
+            assert_eq!(c, view.at(i), "{what}: Text::at mismatch at {i}");
+        }
+    }
+
+    fn check_pair(old: &[u8], new: &[u8], name: &str) {
+        let (Some(mut od), Some(mut nd)) =
+            (make_disassembler_without_fallback(old), make_disassembler_without_fallback(new))
+        else {
+            panic!("{name}: no disassembler");
+        };
+        let (mut oi, mut ni) = (ImageIndex::new(old), ImageIndex::new(new));
+        assert!(oi.initialize(&mut od) && ni.initialize(&mut nd), "{name}: image index");
+        assert!(oi.pool_count() > 0 && !oi.target_pools().is_empty());
+
+        // A real equivalence map, so that affinities (and labels) are non-trivial.
+        let eqmap = create_equivalence_map(&oi, &ni, 1).unwrap();
+
+        let (mut old_view, mut new_view) = (EncodedView::new(&oi), EncodedView::new(&ni));
+        // Trivial labels first (`projection` requires one label per target), which fills the
+        // cache; `set_labels` with the real labels must then invalidate it.
+        for (pool_tag, pool) in oi.target_pools() {
+            old_view.set_labels(*pool_tag, vec![0; pool.size()], 1);
+        }
+        for (pool_tag, pool) in ni.target_pools() {
+            new_view.set_labels(*pool_tag, vec![0; pool.size()], 1);
+        }
+        assert_cache_matches(&old_view, &format!("{name} old zero labels"));
+        assert_cache_matches(&new_view, &format!("{name} new zero labels"));
+        let (old_before, new_before) = (old_view.projections().to_vec(), new_view.projections().to_vec());
+
+        let mut affinities = vec![TargetsAffinity::new(); oi.pool_count()];
+        let mut max_label_bound = 0;
+        for (pool_tag, old_pool) in oi.target_pools() {
+            let new_pool = ni.pool(*pool_tag).unwrap();
+            let aff = &mut affinities[pool_tag.value() as usize];
+            aff.infer_from_similarities(&eqmap, old_pool.targets(), new_pool.targets());
+            let (mut ol, mut nl) = (Vec::new(), Vec::new());
+            let bound = aff.assign_labels(MIN_LABEL_AFFINITY, &mut ol, &mut nl) as usize;
+            max_label_bound = max_label_bound.max(bound);
+            old_view.set_labels(*pool_tag, ol, bound);
+            new_view.set_labels(*pool_tag, nl, bound);
+        }
+        assert!(max_label_bound > 1, "{name}: expected some labels");
+        assert_cache_matches(&old_view, &format!("{name} old labeled"));
+        assert_cache_matches(&new_view, &format!("{name} new labeled"));
+        // The stale cache was dropped: labels changed the projections.
+        assert_ne!(old_view.projections(), &old_before[..], "{name}: cache not invalidated (old)");
+        assert_ne!(new_view.projections(), &new_before[..], "{name}: cache not invalidated (new)");
+        // Re-labelling (all zero) invalidates again and matches the per-byte projection.
+        for (pool_tag, old_pool) in oi.target_pools() {
+            old_view.set_labels(*pool_tag, vec![0; old_pool.size()], 1);
+        }
+        assert_eq!(old_view.projections(), &old_before[..], "{name}: zero labels == unlabeled");
+        assert_cache_matches(&old_view, &format!("{name} old relabeled"));
+    }
+
+    fn refdata(name: &str) -> Vec<u8> {
+        let dir = std::env::var("ZUCCHINI_REFERENCE_DIR").expect("ZUCCHINI_REFERENCE_DIR unset: run through `nix develop`");
+        std::fs::read(format!("{dir}/testdata/{name}")).unwrap()
+    }
+
+    #[test]
+    fn projection_cache_matches_projection_pe() {
+        check_pair(&refdata("setup1.exe"), &refdata("setup2.exe"), "setup1->2");
+    }
+
+    #[test]
+    fn projection_cache_matches_projection_elf() {
+        let Ok(root) = std::env::var("ZUCCHINI_ELF_TESTDATA") else {
+            eprintln!("ZUCCHINI_ELF_TESTDATA unset: skipping");
+            return;
+        };
+        let rd = |p: &str| std::fs::read(format!("{root}/{p}")).unwrap();
+        check_pair(
+            &rd("x86_64/coreutils/bin/coreutils"),
+            &rd("x86_64/coreutils-full/bin/coreutils"),
+            "x86_64 coreutils",
+        );
     }
 }

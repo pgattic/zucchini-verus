@@ -31,7 +31,7 @@ retargeted at the verified code, never deleted.
 
 Survey repeated patterns in `crates/zucchini-verified/src` (bounds-checked little-endian readers, reference
 readers/writers across PE/ELF/DEX/ZTF). Do the refactor only if it saves at least ~500 lines without raising
-verification time (today ~17 s); report the survey either way.
+verification time (today ~13 s); report the survey either way.
 
 ## Exit
 

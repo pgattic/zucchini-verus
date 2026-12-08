@@ -130,6 +130,9 @@ pub struct GenerateOptions {
     /// Optional executable formats considered by element detection (Rust-specific; C++ fixes
     /// this at compile time). Default: WIN + ELF only, as the stock oracle.
     pub formats: Formats,
+    /// Worker threads for generating independent elements and raw gaps (Rust-specific). `None`:
+    /// `available_parallelism`; `Some(1)`: no threads are spawned. The patch is identical for every value.
+    pub threads: Option<std::num::NonZeroUsize>,
 }
 
 /// Generates a serialized patch with `opts`, certified like [`generate_patch`]
@@ -153,6 +156,7 @@ pub fn generate_patch_with_uncertified(old: &[u8], new: &[u8], opts: &GenerateOp
         opts.imposed_matches.as_deref().unwrap_or(""),
         opts.start_scan_at.unwrap_or(0),
         opts.formats,
+        opts.threads,
     )?;
     let mut out = Vec::with_capacity(writer.serialized_size());
     writer.serialize_into(&mut out)?;

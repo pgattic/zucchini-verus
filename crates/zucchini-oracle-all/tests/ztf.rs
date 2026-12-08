@@ -13,7 +13,7 @@ use zucchini::types::ExecutableType;
 use zucchini::{Formats, GenerateOptions, generate_patch_with_uncertified};
 use zucchini_oracle_all::{cpp_apply, cpp_generate};
 
-const ZTF: GenerateOptions = GenerateOptions { raw: false, imposed_matches: None, start_scan_at: None, formats: Formats { dex: false, ztf: true } };
+const ZTF: GenerateOptions = GenerateOptions { raw: false, imposed_matches: None, start_scan_at: None, formats: Formats { dex: false, ztf: true }, threads: None };
 
 struct Rng(u64);
 
