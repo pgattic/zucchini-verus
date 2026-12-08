@@ -1,7 +1,7 @@
 # zucchini-verus: overview
 
 An independent Rust reimplementation of Chromium's Zucchini (patch format 2.0), with machine-checked
-[Verus](https://github.com/verus-lang/verus) proofs for patch application. Written as master's thesis work; not
+[Verus](https://github.com/verus-lang/verus) proofs for patch application. Written as part of master's coursework; not
 affiliated with Google or the Chromium project.
 
 ## What it is
